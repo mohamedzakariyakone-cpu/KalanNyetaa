@@ -35,7 +35,7 @@ WHERE language = 'fr'
     OR subject_name ~* '(^|[^[:alpha:]])(arabe|coran|qur''?an|fiqh|fikh|hadith|hadis|tawhid|taouhid|tajwid|tajweed|sira|sirah|nahw|sarf|incha|qiraa|tarbiya|islamique|islami)([^[:alpha:]]|$)'
   );
 
--- 3. Ajouter les options de mode bulletin sur la table schools (si présente)
+-- 3. Ajouter les options de mode bulletin et logo sur la table schools (si présente)
 DO $$
 BEGIN
   IF EXISTS (
@@ -47,6 +47,30 @@ BEGIN
 
     ALTER TABLE schools
     ADD COLUMN IF NOT EXISTS franco_arabic_combined BOOLEAN NOT NULL DEFAULT FALSE;
+
+    ALTER TABLE schools
+    ADD COLUMN IF NOT EXISTS franco_arabic_orientation VARCHAR(20) NOT NULL DEFAULT 'landscape';
+
+    ALTER TABLE schools
+    ADD COLUMN IF NOT EXISTS logo_url TEXT;
+
+    ALTER TABLE schools
+    ADD COLUMN IF NOT EXISTS academie TEXT;
+
+    ALTER TABLE schools
+    ADD COLUMN IF NOT EXISTS rive TEXT;
+
+    ALTER TABLE schools
+    ADD COLUMN IF NOT EXISTS cap TEXT;
+
+    ALTER TABLE schools
+    ADD COLUMN IF NOT EXISTS address TEXT;
+
+    ALTER TABLE schools
+    ADD COLUMN IF NOT EXISTS city TEXT;
+
+    ALTER TABLE schools
+    ADD COLUMN IF NOT EXISTS phone TEXT;
   END IF;
 END $$;
 

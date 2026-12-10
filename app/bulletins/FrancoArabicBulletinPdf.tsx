@@ -1,44 +1,36 @@
 'use client';
 
 import React from 'react';
+import {
+  ARABIC_FONT_STACK,
+  BulletinOrientation,
+  BulletinStudentData,
+  ClassBulletinStats,
+  LATIN_FONT_STACK,
+  formatRankFr,
+  formatScoreFR,
+  getShortAppreciation,
+  getStudentCode,
+} from './bulletinTypes';
 
-export type SubjectLanguage = 'fr' | 'ar';
-
-export interface BulletinNoteItem {
-  name: string;
-  language: SubjectLanguage;
-  noteClasse: number | null;
-  noteCompo: number | null;
-  moyenneMatiere: number | null;
-  coeff: number;
-  points: number;
-  isExempt: boolean;
-}
-
-export interface BulletinStudentData {
-  id: string | number;
-  first_name: string;
-  last_name: string;
-  notes: BulletinNoteItem[];
-  notesFr: BulletinNoteItem[];
-  notesAr: BulletinNoteItem[];
-  moyenne: number;
-  totalPoints: number;
-  totalCoeffs: number;
-  rang: number;
-  moyenneFr: number;
-  totalPointsFr: number;
-  totalCoeffsFr: number;
-  rangFr: number;
-  moyenneAr: number;
-  totalPointsAr: number;
-  totalCoeffsAr: number;
-  rangAr: number;
-}
+export {
+  type SubjectLanguage,
+  type BulletinNoteItem,
+  type BulletinStudentData,
+  type BulletinOrientation,
+  type ClassBulletinStats,
+  getArabicMention,
+  getArabicAppreciation,
+  translatePeriodToArabic,
+  formatRankFr,
+  formatRankAr,
+  formatScoreFR,
+} from './bulletinTypes';
 
 interface FrancoArabicBulletinPdfProps {
   student: BulletinStudentData;
   school: any;
+  logoSrc: string | null;
   classNameLabel: string;
   period: string;
   year: string;
@@ -46,608 +38,1198 @@ interface FrancoArabicBulletinPdfProps {
   baseScale: number;
   totalStudents: number;
   isCombined: boolean;
+  orientation: BulletinOrientation;
+  classStats: ClassBulletinStats;
   getMention: (m: number) => string;
   getAppreciation: (note: number | null, isExempt?: boolean) => string;
 }
 
-export function getArabicMention(m: number, baseScale: number): string {
-  const ratio = m / baseScale;
-  if (ratio >= 0.8) return 'ممتاز';
-  if (ratio >= 0.7) return 'جيد جداً';
-  if (ratio >= 0.6) return 'جيد';
-  if (ratio >= 0.5) return 'مقبول';
-  return 'ناقص';
+const HAS_ARABIC_REGEX = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/;
+
+function SchoolLogoMedallion({
+  logoSrc,
+  schoolName,
+  size = 64,
+}: {
+  logoSrc: string | null;
+  schoolName?: string;
+  size?: number;
+}) {
+  const initial = (schoolName || 'E').trim().charAt(0).toUpperCase();
+  return (
+    <div
+      style={{
+        width: `${size}px`,
+        height: `${size}px`,
+        borderRadius: '14px',
+        border: '1.5px solid #1e293b',
+        padding: '2.5px',
+        background: '#ffffff',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        flexShrink: 0,
+      }}
+    >
+      <div
+        style={{
+          width: '100%',
+          height: '100%',
+          borderRadius: '10px',
+          border: '1px solid #cbd5e1',
+          background: '#ffffff',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          overflow: 'hidden',
+          padding: logoSrc ? '3px' : '0px',
+        }}
+      >
+        {logoSrc ? (
+          <img
+            src={logoSrc}
+            alt="Logo École"
+            crossOrigin="anonymous"
+            style={{
+              width: '100%',
+              height: '100%',
+              objectFit: 'contain',
+              display: 'block',
+            }}
+          />
+        ) : (
+          <div
+            style={{
+              width: '100%',
+              height: '100%',
+              background: '#f1f5f9',
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              justifyContent: 'center',
+              color: '#0f172a',
+            }}
+          >
+            <span style={{ fontSize: `${Math.round(size * 0.38)}px`, fontWeight: 900, lineHeight: 1 }}>
+              {initial}
+            </span>
+            <span style={{ fontSize: '6.5px', fontWeight: 800, textTransform: 'uppercase', letterSpacing: '1px', color: '#475569', marginTop: '2px' }}>
+              ÉCOLE
+            </span>
+          </div>
+        )}
+      </div>
+    </div>
+  );
 }
 
-export function getArabicAppreciation(note: number | null, baseScale: number, isExempt?: boolean): string {
-  if (isExempt || note === null) return 'معفى (مبرر)';
-  const ratio = note / baseScale;
-  if (ratio >= 0.9) return 'عمل ممتاز';
-  if (ratio >= 0.8) return 'جيد جداً';
-  if (ratio >= 0.7) return 'جيد';
-  if (ratio >= 0.6) return 'مستحسن';
-  if (ratio >= 0.5) return 'مقبول، مزيد من الجهد';
-  if (ratio >= 0.4) return 'ناقص، يجب الاجتهاد';
-  if (ratio >= 0.25) return 'ضعيف، انتبه';
-  return 'ضعيف جداً';
+function MentionStamp({
+  label,
+  mention,
+  isPassing,
+  hasGrades,
+  compact = false,
+}: {
+  label: string;
+  mention: string;
+  isPassing: boolean;
+  hasGrades: boolean;
+  compact?: boolean;
+}) {
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '4px' }}>
+      <span
+        style={{
+          fontSize: compact ? '7.2px' : '7.8px',
+          fontWeight: 800,
+          color: '#475569',
+          textTransform: 'uppercase',
+          letterSpacing: '0.9px',
+        }}
+      >
+        {label}
+      </span>
+      <div
+        style={{
+          border: hasGrades
+            ? isPassing
+              ? '1.6px solid #15803d'
+              : '1.6px dashed #be123c'
+            : '1px solid #cbd5e1',
+          borderRadius: '7px',
+          padding: compact ? '3px 7px' : '4px 9px',
+          background: hasGrades ? (isPassing ? '#dcfce7' : '#ffe4e6') : '#f8fafc',
+          textAlign: 'center',
+          minWidth: compact ? '56px' : '68px',
+        }}
+      >
+        <span
+          style={{
+            display: 'block',
+            fontSize: compact ? '8.5px' : '9.2px',
+            fontWeight: 900,
+            color: hasGrades ? (isPassing ? '#14532d' : '#9f1239') : '#94a3b8',
+            textTransform: 'uppercase',
+            letterSpacing: '0.4px',
+            lineHeight: 1.15,
+          }}
+        >
+          {hasGrades ? mention : '—'}
+        </span>
+      </div>
+    </div>
+  );
 }
 
-export function translatePeriodToArabic(period: string): string {
-  const normalized = period.trim().toLowerCase();
-  const map: Record<string, string> = {
-    '1er trimestre': 'الفصل الأول',
-    '2e trimestre': 'الفصل الثاني',
-    '3e trimestre': 'الفصل الثالث',
-    'examen final': 'الامتحان النهائي',
-    'composition du mois de janvier': 'اختبار شهر يناير',
-    'composition du mois de février': 'اختبار شهر فبراير',
-    'composition du mois de mars': 'اختبار شهر مارس',
-    "composition du mois d'avril": 'اختبار شهر أبريل',
-    'composition du mois de mai': 'اختبار شهر مايو',
-    'composition du mois de juin': 'اختبار شهر يونيو',
-    'composition du mois de juillet': 'اختبار شهر يوليو',
-    "composition du mois d'août": 'اختبار شهر أغسطس',
-    'composition du mois de septembre': 'اختبار شهر سبتمبر',
-    "composition du mois d'octobre": 'اختبار شهر أكتوبر',
-    'composition du mois de novembre': 'اختبار شهر نوفمبر',
-    'composition du mois de décembre': 'اختبار شهر ديسمبر',
-  };
-  return map[normalized] || period;
-}
+export default function FrancoArabicBulletinPdf(props: FrancoArabicBulletinPdfProps) {
+  const {
+    student: s,
+    school,
+    logoSrc,
+    classNameLabel,
+    period,
+    year,
+    isSecondCycle,
+    baseScale,
+    totalStudents,
+    isCombined,
+    orientation,
+    classStats,
+    getMention,
+  } = props;
 
-const ARABIC_FONT_STACK = '"Cairo", "Noto Naskh Arabic", "Tahoma", "Segoe UI", "Arial", sans-serif';
-const LATIN_FONT_STACK = '"Inter", "Helvetica Neue", Helvetica, Arial, sans-serif';
-
-export default function FrancoArabicBulletinPdf({
-  student: s,
-  school,
-  classNameLabel,
-  period,
-  year,
-  isSecondCycle,
-  baseScale,
-  totalStudents,
-  isCombined,
-  getMention,
-  getAppreciation,
-}: FrancoArabicBulletinPdfProps) {
+  const isLandscape = orientation === 'landscape';
   const passThreshold = isSecondCycle ? 10 : 5;
-  const arabicPeriod = translatePeriodToArabic(period);
-  const maxRowsCount = Math.max(s.notesFr.length, s.notesAr.length);
-  const compactTable = maxRowsCount > 8;
-  const cellPad = compactTable ? '4px 6px' : '6px 8px';
-  const cellFontSize = compactTable ? '9.5px' : '10.5px';
+  const studentCode = getStudentCode(s);
+  const todayLabel = new Date().toLocaleDateString('fr-FR', {
+    day: '2-digit',
+    month: 'long',
+    year: 'numeric',
+  });
+
+  const rawRowCount = Math.max(s.notesFr.length, s.notesAr.length);
+  const rowCount = Math.max(rawRowCount, isLandscape ? 7 : 10);
+
+  const isDense = isLandscape ? rowCount > 9 : rowCount > 13;
+  const isVeryDense = isLandscape ? rowCount > 12 : rowCount > 17;
+
+  const cellPad = isVeryDense
+    ? '3px 6px'
+    : isDense
+      ? '4.2px 7px'
+      : isLandscape
+        ? '5px 8px'
+        : '6px 9px';
+  const cellFont = isVeryDense
+    ? '9.3px'
+    : isDense
+      ? '10px'
+      : isLandscape
+        ? '10.4px'
+        : '11px';
+  const thFont = isLandscape ? '9.8px' : '10.2px';
+
+  const showCoeffCol = isLandscape && isSecondCycle;
+  const sideCols = isSecondCycle ? (showCoeffCol ? 6 : 5) : 3;
+  const summaryLabelSpan = isSecondCycle ? (showCoeffCol ? 3 : 2) : 1;
+  const summaryValueSpan = isSecondCycle ? 2 : 1;
+
+  const formattedCity = school?.city
+    ? String(school.city).trim().charAt(0).toUpperCase() + String(school.city).trim().slice(1)
+    : '';
+
+  const subtitleParts = [
+    school?.address,
+    formattedCity ? `(${formattedCity})` : '',
+    school?.phone ? `Tél. : ${school.phone}` : '',
+  ].filter(Boolean);
+
+  const metaParts = [school?.academie, school?.rive, school?.cap]
+    .map((v) => (v ? String(v).trim() : ''))
+    .filter(Boolean)
+    .filter((v, idx, arr) => arr.findIndex((item) => item.toLowerCase() === v.toLowerCase()) === idx);
+
+  const renderSubjectLabel = (name: string, coeff: number) => {
+    const isArabicText = HAS_ARABIC_REGEX.test(name);
+    const showInlineCoeff = !showCoeffCol && coeff > 1;
+    return (
+      <span
+        dir={isArabicText ? 'rtl' : 'ltr'}
+        style={{
+          fontFamily: isArabicText ? ARABIC_FONT_STACK : LATIN_FONT_STACK,
+          letterSpacing: isArabicText ? '0px' : undefined,
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: '4px',
+        }}
+      >
+        <span>{name}</span>
+        {showInlineCoeff && (
+          <span
+            dir="ltr"
+            style={{
+              fontFamily: LATIN_FONT_STACK,
+              fontSize: '8.2px',
+              fontWeight: 700,
+              color: '#475569',
+            }}
+          >
+            (×{coeff})
+          </span>
+        )}
+      </span>
+    );
+  };
 
   return (
     <div
       id={`bulletin-pdf-${s.id}`}
       style={{
-        width: '297mm',
-        minHeight: '210mm',
-        padding: '9mm 9mm',
+        width: isLandscape ? '297mm' : '210mm',
+        minHeight: isLandscape ? '210mm' : '297mm',
+        padding: isLandscape ? '6.5mm 8mm' : '8.5mm 9.5mm',
         background: '#ffffff',
         color: '#0f172a',
         fontFamily: LATIN_FONT_STACK,
+        fontVariantNumeric: 'tabular-nums',
         boxSizing: 'border-box',
         display: 'flex',
         flexDirection: 'column',
-        justifyContent: 'space-between',
         pageBreakAfter: 'always',
         breakAfter: 'page',
         pageBreakInside: 'avoid',
       }}
     >
-      {/* ZONE PRINCIPALE : DEUX BULLETINS CÔTE À CÔTE (GAUCHE = FRANÇAIS, DROITE = ARABE) */}
+      {/* CADRE EXTÉRIEUR DOUBLE FILET (AJUSTÉ AU CONTENU POUR ÉVITER LE VIDE) */}
       <div
         style={{
+          border: '1.5px solid #1e293b',
+          borderRadius: '14px',
+          padding: '3px',
           display: 'flex',
-          flexDirection: 'row',
-          alignItems: 'stretch',
-          gap: '7mm',
-          flex: 1,
+          flexDirection: 'column',
+          background: '#ffffff',
         }}
       >
-        {/* ============================================================ */}
-        {/* VOLET GAUCHE : BULLETIN FRANÇAIS (LTR)                       */}
-        {/* ============================================================ */}
         <div
-          dir="ltr"
           style={{
-            flex: 1,
-            minWidth: 0,
+            border: '0.8px solid #94a3b8',
+            borderRadius: '11px',
+            padding: isLandscape ? '10px 14px 9px 14px' : '13px 16px 11px 16px',
             display: 'flex',
             flexDirection: 'column',
-            justifyContent: 'space-between',
-            border: '1px solid #e2e8f0',
-            borderRadius: '10px',
-            padding: '12px 14px',
-            background: '#ffffff',
+            justifyContent: 'flex-start',
           }}
         >
           <div>
-            {/* En-tête Français */}
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '10px', borderBottom: '2px solid #1763FF', paddingBottom: '8px' }}>
-              <div style={{ maxWidth: '58%' }}>
-                <h1 style={{ margin: 0, fontSize: '15px', fontWeight: 900, color: '#1763FF', letterSpacing: '-0.3px', lineHeight: 1.2 }}>
-                  {school?.name || 'École'}
+            {/* ============================================================ */}
+            {/* 1. EN-TÊTE ÉDITORIAL SOBRE & PRESTIGIEUX                     */}
+            {/* ============================================================ */}
+            <div style={{ textAlign: 'center', marginBottom: isLandscape ? '7px' : '11px' }}>
+              {/* Micro sur-titre institutionnel */}
+              {metaParts.length > 0 && (
+                <p
+                  style={{
+                    margin: '0 0 4px 0',
+                    fontSize: '8.2px',
+                    fontWeight: 700,
+                    color: '#475569',
+                    textTransform: 'uppercase',
+                    letterSpacing: '1.4px',
+                  }}
+                >
+                  {metaParts.join('  •  ')}
+                </p>
+              )}
+
+              {/* Bandeau Nom de l'école (gris perle doux + filet fin) */}
+              <div
+                style={{
+                  background: '#eef1f5',
+                  border: '1px solid #cbd5e1',
+                  borderRadius: '10px',
+                  padding: isLandscape ? '6px 16px' : '8px 18px',
+                  marginBottom: '4px',
+                }}
+              >
+                <h1
+                  style={{
+                    margin: 0,
+                    fontSize: isLandscape ? '17.5px' : '20px',
+                    fontWeight: 900,
+                    color: '#0f172a',
+                    letterSpacing: '1px',
+                    textTransform: 'uppercase',
+                    lineHeight: 1.15,
+                  }}
+                >
+                  {school?.name || 'ÉCOLE PRIVÉE BILINGUE'}
                 </h1>
-                {(school?.academie || school?.rive) && (
-                  <p style={{ margin: '3px 0 0 0', fontSize: '8.5px', textTransform: 'uppercase', letterSpacing: '0.8px', color: '#64748b', fontWeight: 700 }}>
-                    {school?.academie || ''} {school?.rive ? `• ${school.rive}` : ''}
-                  </p>
-                )}
-                {school?.cap && (
-                  <p style={{ margin: '2px 0 0 0', fontSize: '8.5px', textTransform: 'uppercase', color: '#94a3b8' }}>
-                    {school.cap}
-                  </p>
-                )}
-                {(school?.address || school?.city || school?.phone) && (
-                  <p style={{ margin: '2px 0 0 0', fontSize: '8px', color: '#94a3b8' }}>
-                    {school?.address || ''}{school?.city ? `, ${school.city}` : ''}{school?.phone ? ` • ${school.phone}` : ''}
-                  </p>
-                )}
               </div>
 
-              <div style={{ textAlign: 'right' }}>
-                <div style={{ display: 'inline-block', background: '#1763FF', color: '#ffffff', padding: '4px 10px', borderRadius: '999px', fontSize: '9.5px', fontWeight: 800, textTransform: 'uppercase', letterSpacing: '0.6px', marginBottom: '4px' }}>
-                  Bulletin Français
-                </div>
-                <p style={{ margin: 0, fontSize: '9.5px', fontWeight: 700, color: '#334155' }}>
-                  {period}
+              {/* Coordonnées centrées */}
+              {subtitleParts.length > 0 && (
+                <p
+                  style={{
+                    margin: '0 0 6px 0',
+                    fontSize: isLandscape ? '9.6px' : '10.3px',
+                    fontWeight: 600,
+                    color: '#334155',
+                    letterSpacing: '0.2px',
+                  }}
+                >
+                  {subtitleParts.join('  —  ')}
                 </p>
-                <p style={{ margin: '2px 0 0 0', fontSize: '9px', color: '#64748b' }}>
-                  Année : {year}
+              )}
+
+              {/* Bandeau Année Scolaire */}
+              <div
+                style={{
+                  background: '#f1f5f9',
+                  borderRadius: '7px',
+                  padding: isLandscape ? '3.5px 12px' : '4.5px 14px',
+                  marginBottom: '5px',
+                  borderTop: '0.8px solid #cbd5e1',
+                  borderBottom: '0.8px solid #cbd5e1',
+                }}
+              >
+                <p
+                  style={{
+                    margin: 0,
+                    fontSize: isLandscape ? '10.8px' : '11.8px',
+                    fontWeight: 800,
+                    color: '#0f172a',
+                    letterSpacing: '0.6px',
+                  }}
+                >
+                  Année Scolaire {year}
                 </p>
               </div>
+
+              {/* Titre du bulletin + petit filet d'accent centré */}
+              <h2
+                style={{
+                  margin: 0,
+                  fontSize: isLandscape ? '14px' : '15.8px',
+                  fontWeight: 900,
+                  color: '#0f172a',
+                  letterSpacing: '0.1px',
+                }}
+              >
+                Bulletin de notes — {period}
+              </h2>
+              <div
+                style={{
+                  width: '72px',
+                  height: '2px',
+                  background: '#0f172a',
+                  borderRadius: '999px',
+                  margin: '4px auto 0 auto',
+                }}
+              />
             </div>
 
-            {/* Carte Identité Élève (FR) */}
-            <div style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '8px', padding: '8px 10px', marginBottom: '10px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <div style={{ minWidth: 0 }}>
-                <p style={{ margin: 0, fontSize: '8px', textTransform: 'uppercase', color: '#64748b', fontWeight: 700, letterSpacing: '0.6px' }}>
-                  Élève
-                </p>
-                <h2 style={{ margin: '2px 0 0 0', fontSize: '13.5px', fontWeight: 800, color: '#0f172a', textTransform: 'uppercase' }}>
-                  {s.first_name} {s.last_name}
-                </h2>
-                <p style={{ margin: '3px 0 0 0', fontSize: '9.5px', color: '#475569' }}>
-                  <strong style={{ color: '#0f172a' }}>Classe :</strong> {classNameLabel} &nbsp;•&nbsp; <strong style={{ color: '#0f172a' }}>Cycle :</strong> {isSecondCycle ? '2nd Cycle' : '1er Cycle'}
-                </p>
-              </div>
-              <div style={{ textAlign: 'center', background: '#ffffff', padding: '6px 10px', borderRadius: '6px', border: '1px solid #dbeafe', flexShrink: 0 }}>
-                <p style={{ margin: 0, fontSize: '8px', textTransform: 'uppercase', color: '#64748b', fontWeight: 700 }}>
-                  Rang FR
-                </p>
-                <p style={{ margin: '1px 0 0 0', fontSize: '15px', fontWeight: 900, color: '#1763FF', lineHeight: 1.1 }}>
-                  {s.totalCoeffsFr > 0 ? s.rangFr : '—'}
-                  <span style={{ fontSize: '9.5px', color: '#94a3b8', fontWeight: 600 }}> / {totalStudents}</span>
-                </p>
-              </div>
-            </div>
-
-            {/* Tableau Matières Françaises */}
-            <table style={{ width: '100%', borderCollapse: 'collapse', marginBottom: '10px' }}>
-              <thead>
-                <tr>
-                  <th style={{ background: '#eff6ff', color: '#1e3a8a', padding: cellPad, textAlign: 'left', fontSize: '8.5px', textTransform: 'uppercase', fontWeight: 800, borderBottom: '1.5px solid #bfdbfe' }}>
-                    Matière
-                  </th>
-                  <th style={{ background: '#eff6ff', color: '#1e3a8a', padding: cellPad, textAlign: 'center', fontSize: '8.5px', textTransform: 'uppercase', fontWeight: 800, borderBottom: '1.5px solid #bfdbfe' }}>
-                    Cf
-                  </th>
-                  {isSecondCycle && (
-                    <th style={{ background: '#eff6ff', color: '#1e3a8a', padding: cellPad, textAlign: 'center', fontSize: '8.5px', textTransform: 'uppercase', fontWeight: 800, borderBottom: '1.5px solid #bfdbfe' }}>
-                      Cl.
-                    </th>
-                  )}
-                  {isSecondCycle && (
-                    <th style={{ background: '#eff6ff', color: '#1e3a8a', padding: cellPad, textAlign: 'center', fontSize: '8.5px', textTransform: 'uppercase', fontWeight: 800, borderBottom: '1.5px solid #bfdbfe' }}>
-                      Cp.
-                    </th>
-                  )}
-                  <th style={{ background: '#eff6ff', color: '#1e3a8a', padding: cellPad, textAlign: 'center', fontSize: '8.5px', textTransform: 'uppercase', fontWeight: 800, borderBottom: '1.5px solid #bfdbfe' }}>
-                    Moy/{baseScale}
-                  </th>
-                  <th style={{ background: '#eff6ff', color: '#1e3a8a', padding: cellPad, textAlign: 'center', fontSize: '8.5px', textTransform: 'uppercase', fontWeight: 800, borderBottom: '1.5px solid #bfdbfe' }}>
-                    Pts
-                  </th>
-                  <th style={{ background: '#eff6ff', color: '#1e3a8a', padding: cellPad, textAlign: 'left', fontSize: '8.5px', textTransform: 'uppercase', fontWeight: 800, borderBottom: '1.5px solid #bfdbfe' }}>
-                    Appréciation
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {s.notesFr.length === 0 ? (
-                  <tr>
-                    <td colSpan={isSecondCycle ? 7 : 5} style={{ padding: '14px', textAlign: 'center', fontSize: '10px', color: '#94a3b8', fontStyle: 'italic' }}>
-                      Aucune matière française configurée
-                    </td>
-                  </tr>
-                ) : (
-                  s.notesFr.map((n, idx) => (
-                    <tr key={n.name} style={{ background: idx % 2 === 0 ? '#ffffff' : '#f8fafc' }}>
-                      <td style={{ padding: cellPad, borderBottom: '1px solid #f1f5f9', fontSize: cellFontSize, fontWeight: 700, color: '#1e293b' }}>
-                        {n.name}
-                      </td>
-                      <td style={{ padding: cellPad, borderBottom: '1px solid #f1f5f9', textAlign: 'center', fontSize: cellFontSize, color: '#64748b' }}>
-                        {n.isExempt ? '—' : n.coeff}
-                      </td>
-                      {isSecondCycle && (
-                        <td style={{ padding: cellPad, borderBottom: '1px solid #f1f5f9', textAlign: 'center', fontSize: cellFontSize, color: '#64748b' }}>
-                          {n.isExempt ? '—' : n.noteClasse}
-                        </td>
-                      )}
-                      {isSecondCycle && (
-                        <td style={{ padding: cellPad, borderBottom: '1px solid #f1f5f9', textAlign: 'center', fontSize: cellFontSize, color: '#64748b' }}>
-                          {n.isExempt ? '—' : n.noteCompo}
-                        </td>
-                      )}
-                      <td style={{ padding: cellPad, borderBottom: '1px solid #f1f5f9', textAlign: 'center', fontSize: cellFontSize, fontWeight: 800, color: n.isExempt ? '#94a3b8' : '#0f172a' }}>
-                        {n.isExempt ? '—' : n.moyenneMatiere}
-                      </td>
-                      <td style={{ padding: cellPad, borderBottom: '1px solid #f1f5f9', textAlign: 'center', fontSize: cellFontSize, color: '#64748b' }}>
-                        {n.isExempt ? '—' : n.points.toFixed(2)}
-                      </td>
-                      <td style={{ padding: cellPad, borderBottom: '1px solid #f1f5f9', fontSize: '9px', fontStyle: 'italic', color: '#475569' }}>
-                        {getAppreciation(n.moyenneMatiere, n.isExempt)}
-                      </td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
-
-          {/* Pied de volet Français : Totaux & Signatures */}
-          <div>
-            <div style={{ background: '#f8fafc', border: '1px solid #dbeafe', borderRadius: '8px', padding: '8px 10px', marginBottom: isCombined ? '0px' : '10px' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '5px', paddingBottom: '5px', borderBottom: '1px solid #e2e8f0' }}>
-                <span style={{ fontSize: '9.5px', fontWeight: 700, color: '#64748b', textTransform: 'uppercase' }}>
-                  Total Pondéré FR (Coeff. {s.totalCoeffsFr})
-                </span>
-                <span style={{ fontSize: '11px', fontWeight: 800, color: '#0f172a' }}>
-                  {s.totalPointsFr.toFixed(2)}
-                </span>
-              </div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <div>
-                  <span style={{ fontSize: '10px', fontWeight: 800, color: '#0f172a', textTransform: 'uppercase', display: 'block' }}>
-                    Moyenne Française
+            {/* ============================================================ */}
+            {/* 2. CARTOUCHE IDENTITÉ ÉLÈVE + MÉDAILLON LOGO CENTRÉ          */}
+            {/* ============================================================ */}
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '12px',
+                marginBottom: isLandscape ? '8px' : '11px',
+                padding: isLandscape ? '7px 12px' : '9px 14px',
+                background: '#fafbfc',
+                border: '1px solid #cbd5e1',
+                borderRadius: '10px',
+              }}
+            >
+              {/* Gauche : ID Élève + Prénoms & NOMS */}
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: isLandscape ? '4px' : '6px' }}>
+                  <span style={{ fontSize: isLandscape ? '9.5px' : '10.2px', fontWeight: 700, color: '#475569', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
+                    ID_Élève :
                   </span>
                   <span
                     style={{
-                      display: 'inline-block',
-                      marginTop: '3px',
-                      background: s.moyenneFr >= passThreshold ? '#dcfce7' : '#fee2e2',
-                      color: s.moyenneFr >= passThreshold ? '#166534' : '#991b1b',
-                      padding: '2px 8px',
-                      borderRadius: '5px',
-                      fontSize: '8.5px',
-                      fontWeight: 800,
-                      textTransform: 'uppercase',
+                      background: '#ffffff',
+                      border: '1.4px solid #1e293b',
+                      color: '#0f172a',
+                      padding: '1.5px 9px',
+                      borderRadius: '6px',
+                      fontSize: isLandscape ? '10px' : '10.8px',
+                      fontWeight: 900,
+                      letterSpacing: '0.6px',
                     }}
                   >
-                    {s.totalCoeffsFr > 0 ? getMention(s.moyenneFr) : 'Non évalué'}
+                    {studentCode}
                   </span>
                 </div>
-                <span style={{ fontSize: '20px', fontWeight: 900, color: '#1763FF', lineHeight: 1 }}>
-                  {s.totalCoeffsFr > 0 ? s.moyenneFr : '—'}
-                  <span style={{ fontSize: '11px', color: '#94a3b8', fontWeight: 600 }}>/{baseScale}</span>
-                </span>
-              </div>
-            </div>
-
-            {!isCombined && (
-              <div style={{ display: 'flex', justifyContent: 'space-between', paddingTop: '4px', minHeight: '28px' }}>
-                <span style={{ fontSize: '8.5px', fontWeight: 700, color: '#64748b', textTransform: 'uppercase' }}>
-                  Signature des parents
-                </span>
-                <span style={{ fontSize: '8.5px', fontWeight: 700, color: '#64748b', textTransform: 'uppercase' }}>
-                  Le Directeur des Études
-                </span>
-              </div>
-            )}
-          </div>
-        </div>
-
-        {/* SÉPARATEUR VERTICAL CENTRAL */}
-        <div style={{ width: '0px', borderLeft: '1.5px dashed #cbd5e1', alignSelf: 'stretch' }} />
-
-        {/* ============================================================ */}
-        {/* VOLET DROIT : BULLETIN ARABE (RTL)                           */}
-        {/* ============================================================ */}
-        <div
-          dir="rtl"
-          style={{
-            flex: 1,
-            minWidth: 0,
-            display: 'flex',
-            flexDirection: 'column',
-            justifyContent: 'space-between',
-            border: '1px solid #d1fae5',
-            borderRadius: '10px',
-            padding: '12px 14px',
-            background: '#ffffff',
-            fontFamily: ARABIC_FONT_STACK,
-            letterSpacing: '0px',
-          }}
-        >
-          <div>
-            {/* En-tête Arabe */}
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '10px', borderBottom: '2px solid #047857', paddingBottom: '8px' }}>
-              <div style={{ maxWidth: '58%', textAlign: 'right' }}>
-                <h1 style={{ margin: 0, fontSize: '15px', fontWeight: 900, color: '#047857', letterSpacing: '0px', lineHeight: 1.25 }}>
-                  {school?.name || 'المدرسة'}
-                </h1>
-                {(school?.academie || school?.rive) && (
-                  <p style={{ margin: '3px 0 0 0', fontSize: '9px', color: '#64748b', fontWeight: 700, letterSpacing: '0px' }}>
-                    {school?.academie || ''} {school?.rive ? `• ${school.rive}` : ''}
-                  </p>
-                )}
-                {school?.cap && (
-                  <p style={{ margin: '2px 0 0 0', fontSize: '8.5px', color: '#94a3b8', letterSpacing: '0px' }}>
-                    {school.cap}
-                  </p>
-                )}
-                {(school?.address || school?.city || school?.phone) && (
-                  <p style={{ margin: '2px 0 0 0', fontSize: '8px', color: '#94a3b8', letterSpacing: '0px' }}>
-                    {school?.address || ''}{school?.city ? `، ${school.city}` : ''}{school?.phone ? ` • ${school.phone}` : ''}
-                  </p>
-                )}
-              </div>
-
-              <div style={{ textAlign: 'left' }}>
-                <div style={{ display: 'inline-block', background: '#047857', color: '#ffffff', padding: '4px 10px', borderRadius: '999px', fontSize: '10px', fontWeight: 800, letterSpacing: '0px', marginBottom: '4px' }}>
-                  كشف النقاط العربي
-                </div>
-                <p style={{ margin: 0, fontSize: '10px', fontWeight: 700, color: '#334155', letterSpacing: '0px' }}>
-                  {arabicPeriod}
+                <p
+                  style={{
+                    margin: 0,
+                    fontSize: isLandscape ? '11px' : '12px',
+                    fontWeight: 700,
+                    color: '#334155',
+                  }}
+                >
+                  Prénoms &amp; NOMS :{' '}
+                  <span style={{ fontWeight: 900, color: '#0f172a', textTransform: 'uppercase', letterSpacing: '0.2px' }}>
+                    {s.first_name} {s.last_name}
+                  </span>
                 </p>
-                <p style={{ margin: '2px 0 0 0', fontSize: '9px', color: '#64748b', letterSpacing: '0px' }}>
-                  السنة الدراسية: {year}
+              </div>
+
+              {/* Centre : Médaillon Logo de l'école (grand et bien visible) */}
+              <div style={{ display: 'flex', justifyContent: 'center', flexShrink: 0, padding: '2px 6px' }}>
+                <SchoolLogoMedallion
+                  logoSrc={logoSrc}
+                  schoolName={school?.name}
+                  size={isLandscape ? 80 : 98}
+                />
+              </div>
+
+              {/* Droite : Classe + Effectif + Barème */}
+              <div style={{ flex: 1, textAlign: 'right', minWidth: 0 }}>
+                <p
+                  style={{
+                    margin: 0,
+                    fontSize: isLandscape ? '11.2px' : '12.2px',
+                    fontWeight: 700,
+                    color: '#334155',
+                  }}
+                >
+                  Classe :{' '}
+                  <span style={{ fontWeight: 900, color: '#0f172a' }}>{classNameLabel}</span>
+                </p>
+                <p
+                  style={{
+                    margin: '4px 0 0 0',
+                    fontSize: isLandscape ? '9.2px' : '10px',
+                    fontWeight: 600,
+                    color: '#475569',
+                  }}
+                >
+                  Effectif : <strong style={{ color: '#0f172a' }}>{totalStudents}</strong> élèves &nbsp;•&nbsp; Barème <strong style={{ color: '#0f172a' }}>/{baseScale}</strong>
                 </p>
               </div>
             </div>
 
-            {/* Carte Identité Élève (AR) */}
-            <div style={{ background: '#f8fafc', border: '1px solid #d1fae5', borderRadius: '8px', padding: '8px 10px', marginBottom: '10px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <div style={{ minWidth: 0, textAlign: 'right' }}>
-                <p style={{ margin: 0, fontSize: '8.5px', color: '#64748b', fontWeight: 700, letterSpacing: '0px' }}>
-                  اسم التلميذ(ة)
-                </p>
-                <h2 style={{ margin: '2px 0 0 0', fontSize: '13.5px', fontWeight: 800, color: '#0f172a', letterSpacing: '0px' }}>
-                  {s.first_name} {s.last_name}
-                </h2>
-                <p style={{ margin: '3px 0 0 0', fontSize: '9.5px', color: '#475569', letterSpacing: '0px' }}>
-                  <strong style={{ color: '#0f172a' }}>القسم:</strong> {classNameLabel} &nbsp;•&nbsp; <strong style={{ color: '#0f172a' }}>الطور:</strong> {isSecondCycle ? 'الطور الثاني' : 'الطور الأول'}
-                </p>
-              </div>
-              <div style={{ textAlign: 'center', background: '#ffffff', padding: '6px 10px', borderRadius: '6px', border: '1px solid #a7f3d0', flexShrink: 0 }}>
-                <p style={{ margin: 0, fontSize: '8.5px', color: '#64748b', fontWeight: 700, letterSpacing: '0px' }}>
-                  الرتبة
-                </p>
-                <p style={{ margin: '1px 0 0 0', fontSize: '15px', fontWeight: 900, color: '#047857', lineHeight: 1.1, letterSpacing: '0px' }}>
-                  {s.totalCoeffsAr > 0 ? s.rangAr : '—'}
-                  <span style={{ fontSize: '9.5px', color: '#94a3b8', fontWeight: 600 }}> / {totalStudents}</span>
-                </p>
-              </div>
-            </div>
-
-            {/* Tableau Matières Arabes */}
-            <table style={{ width: '100%', borderCollapse: 'collapse', marginBottom: '10px' }}>
-              <thead>
-                <tr>
-                  <th style={{ background: '#ecfdf5', color: '#065f46', padding: cellPad, textAlign: 'right', fontSize: '9.5px', fontWeight: 800, borderBottom: '1.5px solid #a7f3d0', letterSpacing: '0px' }}>
-                    المادة
-                  </th>
-                  <th style={{ background: '#ecfdf5', color: '#065f46', padding: cellPad, textAlign: 'center', fontSize: '9.5px', fontWeight: 800, borderBottom: '1.5px solid #a7f3d0', letterSpacing: '0px' }}>
-                    المعامل
-                  </th>
-                  {isSecondCycle && (
-                    <th style={{ background: '#ecfdf5', color: '#065f46', padding: cellPad, textAlign: 'center', fontSize: '9.5px', fontWeight: 800, borderBottom: '1.5px solid #a7f3d0', letterSpacing: '0px' }}>
-                      القسم
+            {/* ============================================================ */}
+            {/* 3. GRAND TABLEAU UNIFIÉ CÔTE À CÔTE (FRANÇAIS | ARABE)       */}
+            {/* ============================================================ */}
+            <div
+              style={{
+                border: '1.8px solid #0f172a',
+                borderRadius: '11px',
+                overflow: 'hidden',
+                background: '#ffffff',
+              }}
+            >
+              <table
+                style={{
+                  width: '100%',
+                  borderCollapse: 'collapse',
+                  tableLayout: 'fixed',
+                }}
+              >
+                <thead>
+                  <tr style={{ background: '#e9eef4', borderBottom: '1.8px solid #0f172a' }}>
+                    {/* En-tête FRANÇAIS */}
+                    <th
+                      style={{
+                        padding: isLandscape ? '6px 8px' : '7.5px 9px',
+                        textAlign: 'center',
+                        fontSize: thFont,
+                        fontWeight: 900,
+                        color: '#0f172a',
+                        textTransform: 'uppercase',
+                        letterSpacing: '0.8px',
+                        borderRight: '1px solid #64748b',
+                        width: isSecondCycle ? (showCoeffCol ? '19%' : '20%') : '26%',
+                      }}
+                    >
+                      FRANÇAIS
                     </th>
-                  )}
-                  {isSecondCycle && (
-                    <th style={{ background: '#ecfdf5', color: '#065f46', padding: cellPad, textAlign: 'center', fontSize: '9.5px', fontWeight: 800, borderBottom: '1.5px solid #a7f3d0', letterSpacing: '0px' }}>
-                      الاختبار
+                    {showCoeffCol && (
+                      <th
+                        style={{
+                          padding: '6px 4px',
+                          textAlign: 'center',
+                          fontSize: '8.8px',
+                          fontWeight: 900,
+                          color: '#0f172a',
+                          textTransform: 'uppercase',
+                          borderRight: '1px solid #64748b',
+                          width: '4%',
+                        }}
+                      >
+                        CF
+                      </th>
+                    )}
+                    {isSecondCycle && (
+                      <>
+                        <th
+                          style={{
+                            padding: '6px 4px',
+                            textAlign: 'center',
+                            fontSize: '8.8px',
+                            fontWeight: 900,
+                            color: '#0f172a',
+                            textTransform: 'uppercase',
+                            borderRight: '1px solid #64748b',
+                            width: showCoeffCol ? '6%' : '6.5%',
+                          }}
+                        >
+                          CL.
+                        </th>
+                        <th
+                          style={{
+                            padding: '6px 4px',
+                            textAlign: 'center',
+                            fontSize: '8.8px',
+                            fontWeight: 900,
+                            color: '#0f172a',
+                            textTransform: 'uppercase',
+                            borderRight: '1px solid #64748b',
+                            width: showCoeffCol ? '6%' : '6.5%',
+                          }}
+                        >
+                          CP.
+                        </th>
+                      </>
+                    )}
+                    <th
+                      style={{
+                        padding: isLandscape ? '6px 5px' : '7.5px 6px',
+                        textAlign: 'center',
+                        fontSize: isSecondCycle ? '9px' : thFont,
+                        fontWeight: 900,
+                        color: '#0f172a',
+                        textTransform: 'uppercase',
+                        letterSpacing: '0.5px',
+                        borderRight: '1px solid #64748b',
+                        width: isSecondCycle ? '7%' : '10%',
+                      }}
+                    >
+                      {isSecondCycle ? 'MOY.' : 'NOTES'}
                     </th>
-                  )}
-                  <th style={{ background: '#ecfdf5', color: '#065f46', padding: cellPad, textAlign: 'center', fontSize: '9.5px', fontWeight: 800, borderBottom: '1.5px solid #a7f3d0', letterSpacing: '0px' }}>
-                    المعدل/{baseScale}
-                  </th>
-                  <th style={{ background: '#ecfdf5', color: '#065f46', padding: cellPad, textAlign: 'center', fontSize: '9.5px', fontWeight: 800, borderBottom: '1.5px solid #a7f3d0', letterSpacing: '0px' }}>
-                    المجموع
-                  </th>
-                  <th style={{ background: '#ecfdf5', color: '#065f46', padding: cellPad, textAlign: 'right', fontSize: '9.5px', fontWeight: 800, borderBottom: '1.5px solid #a7f3d0', letterSpacing: '0px' }}>
-                    التقدير
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {s.notesAr.length === 0 ? (
-                  <tr>
-                    <td colSpan={isSecondCycle ? 7 : 5} style={{ padding: '14px', textAlign: 'center', fontSize: '10.5px', color: '#94a3b8', letterSpacing: '0px' }}>
-                      لا توجد مواد عربية مضافة
-                    </td>
+                    <th
+                      style={{
+                        padding: isLandscape ? '6px 6px' : '7.5px 6px',
+                        textAlign: 'center',
+                        fontSize: isSecondCycle ? '9px' : thFont,
+                        fontWeight: 900,
+                        color: '#0f172a',
+                        textTransform: 'uppercase',
+                        letterSpacing: '0.4px',
+                        borderRight: '2.5px solid #0f172a',
+                        width: isSecondCycle ? (showCoeffCol ? '8%' : '10%') : '14%',
+                      }}
+                    >
+                      APPRÉCIAT°
+                    </th>
+
+                    {/* En-tête ARABE */}
+                    <th
+                      style={{
+                        padding: isLandscape ? '6px 8px' : '7.5px 9px',
+                        textAlign: 'center',
+                        fontSize: thFont,
+                        fontWeight: 900,
+                        color: '#0f172a',
+                        textTransform: 'uppercase',
+                        letterSpacing: '0.8px',
+                        borderRight: '1px solid #64748b',
+                        width: isSecondCycle ? (showCoeffCol ? '19%' : '20%') : '26%',
+                      }}
+                    >
+                      ARABE
+                    </th>
+                    {showCoeffCol && (
+                      <th
+                        style={{
+                          padding: '6px 4px',
+                          textAlign: 'center',
+                          fontSize: '8.8px',
+                          fontWeight: 900,
+                          color: '#0f172a',
+                          textTransform: 'uppercase',
+                          borderRight: '1px solid #64748b',
+                          width: '4%',
+                        }}
+                      >
+                        CF
+                      </th>
+                    )}
+                    {isSecondCycle && (
+                      <>
+                        <th
+                          style={{
+                            padding: '6px 4px',
+                            textAlign: 'center',
+                            fontSize: '8.8px',
+                            fontWeight: 900,
+                            color: '#0f172a',
+                            textTransform: 'uppercase',
+                            borderRight: '1px solid #64748b',
+                            width: showCoeffCol ? '6%' : '6.5%',
+                          }}
+                        >
+                          CL.
+                        </th>
+                        <th
+                          style={{
+                            padding: '6px 4px',
+                            textAlign: 'center',
+                            fontSize: '8.8px',
+                            fontWeight: 900,
+                            color: '#0f172a',
+                            textTransform: 'uppercase',
+                            borderRight: '1px solid #64748b',
+                            width: showCoeffCol ? '6%' : '6.5%',
+                          }}
+                        >
+                          CP.
+                        </th>
+                      </>
+                    )}
+                    <th
+                      style={{
+                        padding: isLandscape ? '6px 5px' : '7.5px 6px',
+                        textAlign: 'center',
+                        fontSize: isSecondCycle ? '9px' : thFont,
+                        fontWeight: 900,
+                        color: '#0f172a',
+                        textTransform: 'uppercase',
+                        letterSpacing: '0.5px',
+                        borderRight: '1px solid #64748b',
+                        width: isSecondCycle ? '7%' : '10%',
+                      }}
+                    >
+                      {isSecondCycle ? 'MOY.' : 'NOTES'}
+                    </th>
+                    <th
+                      style={{
+                        padding: isLandscape ? '6px 6px' : '7.5px 6px',
+                        textAlign: 'center',
+                        fontSize: isSecondCycle ? '9px' : thFont,
+                        fontWeight: 900,
+                        color: '#0f172a',
+                        textTransform: 'uppercase',
+                        letterSpacing: '0.4px',
+                        width: isSecondCycle ? (showCoeffCol ? '8%' : '10%') : '14%',
+                      }}
+                    >
+                      APPRÉCIAT°
+                    </th>
                   </tr>
-                ) : (
-                  s.notesAr.map((n, idx) => (
-                    <tr key={n.name} style={{ background: idx % 2 === 0 ? '#ffffff' : '#f8fafc' }}>
-                      <td style={{ padding: cellPad, borderBottom: '1px solid #f1f5f9', fontSize: cellFontSize, fontWeight: 700, color: '#1e293b', textAlign: 'right', letterSpacing: '0px' }}>
-                        {n.name}
-                      </td>
-                      <td style={{ padding: cellPad, borderBottom: '1px solid #f1f5f9', textAlign: 'center', fontSize: cellFontSize, color: '#64748b' }}>
-                        {n.isExempt ? '—' : n.coeff}
-                      </td>
-                      {isSecondCycle && (
-                        <td style={{ padding: cellPad, borderBottom: '1px solid #f1f5f9', textAlign: 'center', fontSize: cellFontSize, color: '#64748b' }}>
-                          {n.isExempt ? '—' : n.noteClasse}
+                </thead>
+
+                <tbody>
+                  {/* LIGNES DE MATIÈRES ALIGNÉES FACE À FACE */}
+                  {Array.from({ length: rowCount }).map((_, idx) => {
+                    const fr = s.notesFr[idx];
+                    const ar = s.notesAr[idx];
+                    const rowBg = idx % 2 === 0 ? '#ffffff' : '#f8fafc';
+
+                    return (
+                      <tr key={idx} style={{ background: rowBg }}>
+                        {/* CÔTÉ FRANÇAIS */}
+                        <td
+                          style={{
+                            padding: cellPad,
+                            borderBottom: '0.8px solid #94a3b8',
+                            borderRight: '1px solid #64748b',
+                            fontSize: cellFont,
+                            fontWeight: 700,
+                            color: '#0f172a',
+                            lineHeight: 1.2,
+                            wordBreak: 'break-word',
+                          }}
+                        >
+                          {fr ? renderSubjectLabel(fr.name, fr.coeff) : '\u00A0'}
                         </td>
-                      )}
-                      {isSecondCycle && (
-                        <td style={{ padding: cellPad, borderBottom: '1px solid #f1f5f9', textAlign: 'center', fontSize: cellFontSize, color: '#64748b' }}>
-                          {n.isExempt ? '—' : n.noteCompo}
+
+                        {showCoeffCol && (
+                          <td
+                            style={{
+                              padding: cellPad,
+                              borderBottom: '0.8px solid #94a3b8',
+                              borderRight: '1px solid #64748b',
+                              textAlign: 'center',
+                              fontSize: cellFont,
+                              fontWeight: 600,
+                              color: '#475569',
+                            }}
+                          >
+                            {fr ? (fr.isExempt ? '—' : fr.coeff) : ''}
+                          </td>
+                        )}
+
+                        {isSecondCycle && (
+                          <>
+                            <td
+                              style={{
+                                padding: cellPad,
+                                borderBottom: '0.8px solid #94a3b8',
+                                borderRight: '1px solid #64748b',
+                                textAlign: 'center',
+                                fontSize: cellFont,
+                                color: '#334155',
+                              }}
+                            >
+                              {fr ? (fr.isExempt ? '—' : formatScoreFR(fr.noteClasse)) : ''}
+                            </td>
+                            <td
+                              style={{
+                                padding: cellPad,
+                                borderBottom: '0.8px solid #94a3b8',
+                                borderRight: '1px solid #64748b',
+                                textAlign: 'center',
+                                fontSize: cellFont,
+                                color: '#334155',
+                              }}
+                            >
+                              {fr ? (fr.isExempt ? '—' : formatScoreFR(fr.noteCompo)) : ''}
+                            </td>
+                          </>
+                        )}
+
+                        <td
+                          style={{
+                            padding: cellPad,
+                            borderBottom: '0.8px solid #94a3b8',
+                            borderRight: '1px solid #64748b',
+                            textAlign: 'center',
+                            fontSize: cellFont,
+                            fontWeight: 800,
+                            color: fr && !fr.isExempt && (fr.moyenneMatiere ?? 0) < passThreshold ? '#be123c' : '#0f172a',
+                          }}
+                        >
+                          {fr ? (fr.isExempt ? '—' : formatScoreFR(fr.moyenneMatiere)) : ''}
                         </td>
-                      )}
-                      <td style={{ padding: cellPad, borderBottom: '1px solid #f1f5f9', textAlign: 'center', fontSize: cellFontSize, fontWeight: 800, color: n.isExempt ? '#94a3b8' : '#0f172a' }}>
-                        {n.isExempt ? '—' : n.moyenneMatiere}
-                      </td>
-                      <td style={{ padding: cellPad, borderBottom: '1px solid #f1f5f9', textAlign: 'center', fontSize: cellFontSize, color: '#64748b' }}>
-                        {n.isExempt ? '—' : n.points.toFixed(2)}
-                      </td>
-                      <td style={{ padding: cellPad, borderBottom: '1px solid #f1f5f9', fontSize: '9.5px', color: '#475569', textAlign: 'right', letterSpacing: '0px' }}>
-                        {getArabicAppreciation(n.moyenneMatiere, baseScale, n.isExempt)}
+
+                        <td
+                          style={{
+                            padding: cellPad,
+                            borderBottom: '0.8px solid #94a3b8',
+                            borderRight: '2.5px solid #0f172a',
+                            textAlign: 'center',
+                            fontSize: cellFont,
+                            fontWeight: 600,
+                            fontStyle: 'italic',
+                            color: '#1e293b',
+                          }}
+                        >
+                          {fr ? getShortAppreciation(fr.moyenneMatiere, baseScale, fr.isExempt) : ''}
+                        </td>
+
+                        {/* CÔTÉ ARABE */}
+                        <td
+                          style={{
+                            padding: cellPad,
+                            borderBottom: '0.8px solid #94a3b8',
+                            borderRight: '1px solid #64748b',
+                            fontSize: cellFont,
+                            fontWeight: 700,
+                            color: '#0f172a',
+                            lineHeight: 1.2,
+                            wordBreak: 'break-word',
+                          }}
+                        >
+                          {ar ? renderSubjectLabel(ar.name, ar.coeff) : '\u00A0'}
+                        </td>
+
+                        {showCoeffCol && (
+                          <td
+                            style={{
+                              padding: cellPad,
+                              borderBottom: '0.8px solid #94a3b8',
+                              borderRight: '1px solid #64748b',
+                              textAlign: 'center',
+                              fontSize: cellFont,
+                              fontWeight: 600,
+                              color: '#475569',
+                            }}
+                          >
+                            {ar ? (ar.isExempt ? '—' : ar.coeff) : ''}
+                          </td>
+                        )}
+
+                        {isSecondCycle && (
+                          <>
+                            <td
+                              style={{
+                                padding: cellPad,
+                                borderBottom: '0.8px solid #94a3b8',
+                                borderRight: '1px solid #64748b',
+                                textAlign: 'center',
+                                fontSize: cellFont,
+                                color: '#334155',
+                              }}
+                            >
+                              {ar ? (ar.isExempt ? '—' : formatScoreFR(ar.noteClasse)) : ''}
+                            </td>
+                            <td
+                              style={{
+                                padding: cellPad,
+                                borderBottom: '0.8px solid #94a3b8',
+                                borderRight: '1px solid #64748b',
+                                textAlign: 'center',
+                                fontSize: cellFont,
+                                color: '#334155',
+                              }}
+                            >
+                              {ar ? (ar.isExempt ? '—' : formatScoreFR(ar.noteCompo)) : ''}
+                            </td>
+                          </>
+                        )}
+
+                        <td
+                          style={{
+                            padding: cellPad,
+                            borderBottom: '0.8px solid #94a3b8',
+                            borderRight: '1px solid #64748b',
+                            textAlign: 'center',
+                            fontSize: cellFont,
+                            fontWeight: 800,
+                            color: ar && !ar.isExempt && (ar.moyenneMatiere ?? 0) < passThreshold ? '#be123c' : '#0f172a',
+                          }}
+                        >
+                          {ar ? (ar.isExempt ? '—' : formatScoreFR(ar.moyenneMatiere)) : ''}
+                        </td>
+
+                        <td
+                          style={{
+                            padding: cellPad,
+                            borderBottom: '0.8px solid #94a3b8',
+                            textAlign: 'center',
+                            fontSize: cellFont,
+                            fontWeight: 600,
+                            fontStyle: 'italic',
+                            color: '#1e293b',
+                          }}
+                        >
+                          {ar ? getShortAppreciation(ar.moyenneMatiere, baseScale, ar.isExempt) : ''}
+                        </td>
+                      </tr>
+                    );
+                  })}
+
+                  {/* ============================================================ */}
+                  {/* BLOC RÉCAPITULATIF INTÉGRÉ (DOUBLE FILET + HIÉRARCHIE N&B)   */}
+                  {/* ============================================================ */}
+                  {[
+                    {
+                      label: 'TOTAL :',
+                      frVal: s.totalCoeffsFr > 0 ? formatScoreFR(s.totalPointsFr) : '—',
+                      arVal: s.totalCoeffsAr > 0 ? formatScoreFR(s.totalPointsAr) : '—',
+                      isPrimary: false,
+                      bg: '#f8fafc',
+                    },
+                    {
+                      label: 'Moyenne :',
+                      frVal: s.totalCoeffsFr > 0 ? `${formatScoreFR(s.moyenneFr)}` : '—',
+                      arVal: s.totalCoeffsAr > 0 ? `${formatScoreFR(s.moyenneAr)}` : '—',
+                      isPrimary: true,
+                      bg: '#eef1f5',
+                    },
+                    {
+                      label: 'Rang :',
+                      frVal: s.totalCoeffsFr > 0 ? formatRankFr(s.rangFr, s.isExAequoFr) : '—',
+                      arVal: s.totalCoeffsAr > 0 ? formatRankFr(s.rangAr, s.isExAequoAr) : '—',
+                      isPrimary: false,
+                      bg: '#ffffff',
+                    },
+                    {
+                      label: 'Plus forte Moy. :',
+                      frVal: s.totalCoeffsFr > 0 ? formatScoreFR(classStats.fr.highest) : '—',
+                      arVal: s.totalCoeffsAr > 0 ? formatScoreFR(classStats.ar.highest) : '—',
+                      isPrimary: false,
+                      bg: '#fafbfc',
+                    },
+                    {
+                      label: 'Plus faible Moy. :',
+                      frVal: s.totalCoeffsFr > 0 ? formatScoreFR(classStats.fr.lowest) : '—',
+                      arVal: s.totalCoeffsAr > 0 ? formatScoreFR(classStats.ar.lowest) : '—',
+                      isPrimary: false,
+                      bg: '#ffffff',
+                    },
+                  ].map((row, rowIdx) => {
+                    const isFirst = rowIdx === 0;
+                    const isLast = rowIdx === 4;
+                    const borderTop = isFirst ? '2px solid #0f172a' : undefined;
+                    const borderBottom = isLast ? 'none' : '0.8px solid #94a3b8';
+
+                    return (
+                      <tr key={row.label} style={{ background: '#ffffff' }}>
+                        {/* FR Label */}
+                        <td
+                          colSpan={summaryLabelSpan}
+                          style={{
+                            padding: row.isPrimary ? '6.5px 9px' : cellPad,
+                            borderTop,
+                            borderBottom,
+                            borderRight: '1px solid #64748b',
+                            fontSize: row.isPrimary ? '11.5px' : cellFont,
+                            fontWeight: row.isPrimary ? 900 : 800,
+                            color: row.isPrimary ? '#1e3a8a' : '#0f172a',
+                            background: row.isPrimary ? '#dbeafe' : row.bg,
+                          }}
+                        >
+                          {row.label}
+                        </td>
+
+                        {/* FR Value */}
+                        <td
+                          colSpan={summaryValueSpan}
+                          style={{
+                            padding: row.isPrimary ? '6.5px 6px' : cellPad,
+                            borderTop,
+                            borderBottom,
+                            borderRight: '1px solid #64748b',
+                            textAlign: 'center',
+                            fontSize: row.isPrimary ? '14.5px' : cellFont,
+                            fontWeight: 900,
+                            background: row.isPrimary ? '#dbeafe' : row.bg,
+                            color: row.isPrimary
+                              ? s.totalCoeffsFr === 0
+                                ? '#64748b'
+                                : s.moyenneFr >= passThreshold
+                                  ? '#1d4ed8'
+                                  : '#be123c'
+                              : '#0f172a',
+                          }}
+                        >
+                          {row.frVal}
+                        </td>
+
+                        {/* FR Tampon Mention (rowSpan=5) */}
+                        {isFirst && (
+                          <td
+                            rowSpan={5}
+                            style={{
+                              padding: '6px 4px',
+                              borderTop,
+                              borderRight: '2.5px solid #0f172a',
+                              textAlign: 'center',
+                              verticalAlign: 'middle',
+                              background: '#ffffff',
+                            }}
+                          >
+                            <MentionStamp
+                              label="Mention"
+                              mention={getMention(s.moyenneFr)}
+                              isPassing={s.moyenneFr >= passThreshold}
+                              hasGrades={s.totalCoeffsFr > 0}
+                              compact={isSecondCycle}
+                            />
+                          </td>
+                        )}
+
+                        {/* AR Label */}
+                        <td
+                          colSpan={summaryLabelSpan}
+                          style={{
+                            padding: row.isPrimary ? '6.5px 9px' : cellPad,
+                            borderTop,
+                            borderBottom,
+                            borderRight: '1px solid #64748b',
+                            fontSize: row.isPrimary ? '11.5px' : cellFont,
+                            fontWeight: row.isPrimary ? 900 : 800,
+                            color: row.isPrimary ? '#065f46' : '#0f172a',
+                            background: row.isPrimary ? '#d1fae5' : row.bg,
+                          }}
+                        >
+                          {row.label}
+                        </td>
+
+                        {/* AR Value */}
+                        <td
+                          colSpan={summaryValueSpan}
+                          style={{
+                            padding: row.isPrimary ? '6.5px 6px' : cellPad,
+                            borderTop,
+                            borderBottom,
+                            borderRight: '1px solid #64748b',
+                            textAlign: 'center',
+                            fontSize: row.isPrimary ? '14.5px' : cellFont,
+                            fontWeight: 900,
+                            background: row.isPrimary ? '#d1fae5' : row.bg,
+                            color: row.isPrimary
+                              ? s.totalCoeffsAr === 0
+                                ? '#64748b'
+                                : s.moyenneAr >= passThreshold
+                                  ? '#047857'
+                                  : '#be123c'
+                              : '#0f172a',
+                          }}
+                        >
+                          {row.arVal}
+                        </td>
+
+                        {/* AR Tampon Mention (rowSpan=5) */}
+                        {isFirst && (
+                          <td
+                            rowSpan={5}
+                            style={{
+                              padding: '6px 4px',
+                              borderTop,
+                              textAlign: 'center',
+                              verticalAlign: 'middle',
+                              background: '#ffffff',
+                            }}
+                          >
+                            <MentionStamp
+                              label="Mention"
+                              mention={getMention(s.moyenneAr)}
+                              isPassing={s.moyenneAr >= passThreshold}
+                              hasGrades={s.totalCoeffsAr > 0}
+                              compact={isSecondCycle}
+                            />
+                          </td>
+                        )}
+                      </tr>
+                    );
+                  })}
+
+                  {/* LIGNE OPTIONNELLE : RÉSULTAT GÉNÉRAL COMBINÉ (SI CALCULS RASSEMBLÉS) */}
+                  {isCombined && (
+                    <tr style={{ background: '#eff6ff', borderTop: '2px solid #1e3a8a' }}>
+                      <td colSpan={sideCols * 2} style={{ padding: isLandscape ? '7px 12px' : '9px 14px' }}>
+                        <div
+                          style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            flexWrap: 'wrap',
+                            gap: '10px',
+                          }}
+                        >
+                          <span style={{ fontSize: '10.5px', fontWeight: 900, color: '#1e3a8a', textTransform: 'uppercase', letterSpacing: '0.6px' }}>
+                            Résultat Général Combiné (FR + AR)
+                          </span>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '12px', fontSize: '11px', fontWeight: 700, color: '#0f172a' }}>
+                            <span>Total : <strong>{formatScoreFR(s.totalPoints)}</strong></span>
+                            <span
+                              style={{
+                                background: s.moyenne >= passThreshold ? '#1d4ed8' : '#be123c',
+                                color: '#ffffff',
+                                padding: '3px 10px',
+                                borderRadius: '7px',
+                                fontSize: '13.5px',
+                                fontWeight: 900,
+                              }}
+                            >
+                              Moyenne : {formatScoreFR(s.moyenne)}/{baseScale}
+                            </span>
+                            <span>Rang : <strong>{formatRankFr(s.rang, s.isExAequo)}/{totalStudents}</strong></span>
+                            <span
+                              style={{
+                                border: `1.5px solid ${s.moyenne >= passThreshold ? '#15803d' : '#be123c'}`,
+                                background: s.moyenne >= passThreshold ? '#dcfce7' : '#ffe4e6',
+                                color: s.moyenne >= passThreshold ? '#14532d' : '#9f1239',
+                                padding: '2.5px 9px',
+                                borderRadius: '6px',
+                                fontSize: '9.5px',
+                                fontWeight: 900,
+                                textTransform: 'uppercase',
+                              }}
+                            >
+                              {getMention(s.moyenne)}
+                            </span>
+                          </div>
+                        </div>
                       </td>
                     </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
+                  )}
+                </tbody>
+              </table>
+            </div>
           </div>
 
-          {/* Pied de volet Arabe : Totaux & Signatures */}
-          <div>
-            <div style={{ background: '#f8fafc', border: '1px solid #a7f3d0', borderRadius: '8px', padding: '8px 10px', marginBottom: isCombined ? '0px' : '10px' }}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '5px', paddingBottom: '5px', borderBottom: '1px solid #e2e8f0' }}>
-                <span style={{ fontSize: '10px', fontWeight: 700, color: '#64748b', letterSpacing: '0px' }}>
-                  مجموع النقاط (مجموع المعاملات: {s.totalCoeffsAr})
-                </span>
-                <span style={{ fontSize: '11px', fontWeight: 800, color: '#0f172a' }}>
-                  {s.totalPointsAr.toFixed(2)}
-                </span>
-              </div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <div style={{ textAlign: 'right' }}>
-                  <span style={{ fontSize: '10.5px', fontWeight: 800, color: '#0f172a', display: 'block', letterSpacing: '0px' }}>
-                    المعدل العربي
-                  </span>
-                  <span
-                    style={{
-                      display: 'inline-block',
-                      marginTop: '3px',
-                      background: s.moyenneAr >= passThreshold ? '#dcfce7' : '#fee2e2',
-                      color: s.moyenneAr >= passThreshold ? '#166534' : '#991b1b',
-                      padding: '2px 8px',
-                      borderRadius: '5px',
-                      fontSize: '9px',
-                      fontWeight: 800,
-                      letterSpacing: '0px',
-                    }}
-                  >
-                    {s.totalCoeffsAr > 0 ? getArabicMention(s.moyenneAr, baseScale) : 'غير مقيم'}
-                  </span>
-                </div>
-                <span dir="ltr" style={{ fontSize: '20px', fontWeight: 900, color: '#047857', lineHeight: 1 }}>
-                  {s.totalCoeffsAr > 0 ? s.moyenneAr : '—'}
-                  <span style={{ fontSize: '11px', color: '#94a3b8', fontWeight: 600 }}>/{baseScale}</span>
-                </span>
-              </div>
+          {/* ============================================================ */}
+          {/* 4. SÉPARATEUR ÉDITORIAL + CADRE 3 SIGNATURES + PIED DE PAGE  */}
+          {/* ============================================================ */}
+          <div style={{ marginTop: isLandscape ? '7px' : '12px' }}>
+            {/* Ligne séparatrice stylée avec point central */}
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: isLandscape ? '7px' : '10px' }}>
+              <div style={{ flex: 1, borderTop: '1.6px dashed #334155' }} />
+              <div style={{ width: '6px', height: '6px', borderRadius: '999px', background: '#0f172a' }} />
+              <div style={{ flex: 1, borderTop: '1.6px dashed #334155' }} />
             </div>
 
-            {!isCombined && (
-              <div style={{ display: 'flex', justifyContent: 'space-between', paddingTop: '4px', minHeight: '28px' }}>
-                <span style={{ fontSize: '9.5px', fontWeight: 700, color: '#64748b', letterSpacing: '0px' }}>
-                  توقيع الولي
-                </span>
-                <span style={{ fontSize: '9.5px', fontWeight: 700, color: '#64748b', letterSpacing: '0px' }}>
-                  مدير الدراسات
-                </span>
-              </div>
-            )}
+            {/* Cadre 3 Signatures avec en-têtes structurés */}
+            <div
+              style={{
+                display: 'flex',
+                border: '1.6px solid #0f172a',
+                borderRadius: '10px',
+                overflow: 'hidden',
+                minHeight: isLandscape ? '56px' : '78px',
+                background: '#ffffff',
+              }}
+            >
+              {[
+                { title: 'Maître (sse)', sub: 'Signature' },
+                { title: 'Directeur', sub: 'Cachet & signature' },
+                { title: 'Visa des Parents', sub: 'Vu et pris connaissance' },
+              ].map((sig, i) => (
+                <div
+                  key={sig.title}
+                  style={{
+                    flex: 1,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    justifyContent: 'space-between',
+                    borderRight: i < 2 ? '1.2px solid #1e293b' : 'none',
+                  }}
+                >
+                  <div
+                    style={{
+                      background: '#f1f5f9',
+                      borderBottom: '0.8px solid #cbd5e1',
+                      padding: isLandscape ? '4px 8px' : '5px 10px',
+                      textAlign: 'center',
+                    }}
+                  >
+                    <p style={{ margin: 0, fontSize: isLandscape ? '10px' : '10.8px', fontWeight: 900, color: '#0f172a', letterSpacing: '0.3px' }}>
+                      {sig.title}
+                    </p>
+                  </div>
+                  <div style={{ padding: '4px 8px', textAlign: 'center' }}>
+                    <span style={{ fontSize: '7.5px', fontWeight: 600, color: '#64748b', fontStyle: 'italic' }}>
+                      {sig.sub}
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {/* Micro pied de page officiel */}
+            <div
+              style={{
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                marginTop: '6px',
+                fontSize: '8px',
+                fontWeight: 600,
+                color: '#64748b',
+              }}
+            >
+              <span>
+                Fait {formattedCity ? `à ${formattedCity}, ` : ''}le {todayLabel}
+              </span>
+              <span style={{ textTransform: 'uppercase', letterSpacing: '0.6px' }}>
+                {school?.name || 'Établissement Scolaire'} — Bulletin Officiel
+              </span>
+            </div>
           </div>
         </div>
       </div>
-
-      {/* ============================================================ */}
-      {/* BANDEAU SYNTHÈSE COMBINÉE (UNIQUEMENT SI OPTION ACTIVÉE)     */}
-      {/* ============================================================ */}
-      {isCombined && (
-        <div style={{ marginTop: '5mm' }}>
-          <div
-            style={{
-              background: '#f8fafc',
-              border: '1.5px solid #0f172a',
-              borderRadius: '8px',
-              padding: '8px 14px',
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              gap: '12px',
-            }}
-          >
-            {/* Titre FR */}
-            <div>
-              <p style={{ margin: 0, fontSize: '9.5px', fontWeight: 900, color: '#0f172a', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
-                Résultat Général Combiné (FR + AR)
-              </p>
-              <p style={{ margin: '2px 0 0 0', fontSize: '9px', color: '#64748b', fontWeight: 600 }}>
-                Total Pondéré : <strong style={{ color: '#0f172a' }}>{s.totalPoints.toFixed(2)}</strong> &nbsp;•&nbsp; Coeff. Total : <strong style={{ color: '#0f172a' }}>{s.totalCoeffs}</strong>
-              </p>
-            </div>
-
-            {/* Indicateurs Centraux */}
-            <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
-              <div style={{ textAlign: 'center', background: '#ffffff', border: '1px solid #cbd5e1', borderRadius: '6px', padding: '4px 12px' }}>
-                <span style={{ display: 'block', fontSize: '7.5px', fontWeight: 700, color: '#64748b', textTransform: 'uppercase' }}>
-                  Moyenne Générale
-                </span>
-                <span style={{ fontSize: '18px', fontWeight: 900, color: '#0f172a', lineHeight: 1.1 }}>
-                  {s.moyenne}
-                  <span style={{ fontSize: '10px', color: '#94a3b8' }}>/{baseScale}</span>
-                </span>
-              </div>
-
-              <div style={{ textAlign: 'center', background: '#ffffff', border: '1px solid #cbd5e1', borderRadius: '6px', padding: '4px 12px' }}>
-                <span style={{ display: 'block', fontSize: '7.5px', fontWeight: 700, color: '#64748b', textTransform: 'uppercase' }}>
-                  Rang Global
-                </span>
-                <span style={{ fontSize: '16px', fontWeight: 900, color: '#1763FF', lineHeight: 1.1 }}>
-                  {s.rang}
-                  <span style={{ fontSize: '10px', color: '#94a3b8' }}> / {totalStudents}</span>
-                </span>
-              </div>
-
-              <div
-                style={{
-                  background: s.moyenne >= passThreshold ? '#dcfce7' : '#fee2e2',
-                  color: s.moyenne >= passThreshold ? '#166534' : '#991b1b',
-                  padding: '6px 12px',
-                  borderRadius: '6px',
-                  textAlign: 'center',
-                }}
-              >
-                <span style={{ display: 'block', fontSize: '9px', fontWeight: 900, textTransform: 'uppercase' }}>
-                  {getMention(s.moyenne)}
-                </span>
-                <span dir="rtl" style={{ display: 'block', fontSize: '9.5px', fontWeight: 800, fontFamily: ARABIC_FONT_STACK, letterSpacing: '0px' }}>
-                  {getArabicMention(s.moyenne, baseScale)}
-                </span>
-              </div>
-            </div>
-
-            {/* Titre AR */}
-            <div dir="rtl" style={{ textAlign: 'right', fontFamily: ARABIC_FONT_STACK, letterSpacing: '0px' }}>
-              <p style={{ margin: 0, fontSize: '10.5px', fontWeight: 900, color: '#0f172a' }}>
-                النتيجة العامة المدمجة
-              </p>
-              <p style={{ margin: '2px 0 0 0', fontSize: '9px', color: '#64748b', fontWeight: 700 }}>
-                فرنسي + عربي
-              </p>
-            </div>
-          </div>
-
-          {/* Signatures unifiées en bas de page combinée */}
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '4mm', padding: '0 6px' }}>
-            <span style={{ fontSize: '9px', fontWeight: 700, color: '#64748b', textTransform: 'uppercase' }}>
-              Signature des parents &nbsp;/&nbsp; <span style={{ fontFamily: ARABIC_FONT_STACK, letterSpacing: '0px' }}>توقيع الولي</span>
-            </span>
-            <span style={{ fontSize: '9px', fontWeight: 700, color: '#64748b', textTransform: 'uppercase' }}>
-              Le Directeur des Études &nbsp;/&nbsp; <span style={{ fontFamily: ARABIC_FONT_STACK, letterSpacing: '0px' }}>مدير الدراسات</span>
-            </span>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

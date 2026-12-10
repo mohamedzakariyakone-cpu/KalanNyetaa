@@ -10,16 +10,20 @@ import {
   Download, Trophy, Search, ChevronLeft, ChevronRight,
   Filter, ArrowRight, Maximize2, Minimize2,
   ArrowUp, ArrowDown, ArrowUpDown, Edit3, Check, X, Loader2,
-  Languages, Columns2, Calculator, Database
+  Languages, Columns2, Calculator, Database,
+  Upload, Printer, RectangleVertical, Building2, Save
 } from 'lucide-react';
+import ClassicBulletinPdf from './ClassicBulletinPdf';
 import FrancoArabicBulletinPdf, {
   SubjectLanguage,
   BulletinNoteItem,
   BulletinStudentData,
+  BulletinOrientation,
+  ClassBulletinStats,
   getArabicMention,
+  formatRankFr,
 } from './FrancoArabicBulletinPdf';
-
-type BulletinMode = 'classic' | 'franco_arabic';
+import type { BulletinMode } from './bulletinTypes';
 
 const ARABIC_CHAR_REGEX = /[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF]/;
 const ARABIC_KEYWORD_REGEX =
@@ -69,10 +73,28 @@ export default function EngineScolaire() {
   const loadRequestIdRef = useRef(0);
   const [school, setSchool] = useState<any>(null);
   const [loadingSchool, setLoadingSchool] = useState(true);
+  const [schoolLogo, setSchoolLogo] = useState<string | null>(null);
+  const [isUploadingLogo, setIsUploadingLogo] = useState(false);
+  const [logoFeedback, setLogoFeedback] = useState<string | null>(null);
+  const logoFileInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Options Mode Bulletin : Classique (défaut) vs Franco-Arabe (paysage côte à côte)
+  // Modale discrète pour personnaliser les informations de l'école sur les bulletins
+  const [showSchoolModal, setShowSchoolModal] = useState(false);
+  const [savingSchoolInfo, setSavingSchoolInfo] = useState(false);
+  const [schoolForm, setSchoolForm] = useState({
+    name: '',
+    academie: '',
+    rive: '',
+    cap: '',
+    address: '',
+    city: '',
+    phone: '',
+  });
+
+  // Options Mode Bulletin : Classique (défaut) vs Franco-Arabe (Paysage ou Portrait)
   const [bulletinMode, setBulletinMode] = useState<BulletinMode>('classic');
   const [francoArabicCombined, setFrancoArabicCombined] = useState<boolean>(false);
+  const [francoArabicOrientation, setFrancoArabicOrientation] = useState<BulletinOrientation>('landscape');
   const [dbMissingLanguageCol, setDbMissingLanguageCol] = useState<boolean>(false);
 
   // États pour le réordonnancement et la modification des matières
@@ -83,6 +105,8 @@ export default function EngineScolaire() {
   const [editSubLang, setEditSubLang] = useState<SubjectLanguage>('fr');
 
   const isFrancoArabic = bulletinMode === 'franco_arabic';
+  const isEffectiveLandscape = isFrancoArabic && francoArabicOrientation === 'landscape';
+  const effectiveLogoSrc = schoolLogo || school?.logo_url || null;
 
   useEffect(() => {
     if (selectedYear?.label) {
@@ -148,10 +172,41 @@ export default function EngineScolaire() {
           });
           if (error) throw error;
           if (data) {
-            setSchool(data);
+            let mergedSchool = { ...data };
+            if (typeof window !== 'undefined') {
+              try {
+                const localInfo = JSON.parse(
+                  localStorage.getItem(`bulletin_school_info:${data.id}`) ||
+                  localStorage.getItem('bulletin_school_info:default') ||
+                  'null'
+                );
+                if (localInfo && typeof localInfo === 'object') {
+                  mergedSchool = {
+                    ...mergedSchool,
+                    name: localInfo.name ?? mergedSchool.name,
+                    academie: localInfo.academie ?? mergedSchool.academie,
+                    rive: localInfo.rive ?? mergedSchool.rive,
+                    cap: localInfo.cap ?? mergedSchool.cap,
+                    address: localInfo.address ?? mergedSchool.address,
+                    city: localInfo.city ?? mergedSchool.city,
+                    phone: localInfo.phone ?? mergedSchool.phone,
+                  };
+                }
+              } catch { }
+            }
+            setSchool(mergedSchool);
+            // Synchroniser le logo de l'école (BDD en priorité, sinon localStorage)
+            if (typeof window !== 'undefined') {
+              const localLogo =
+                localStorage.getItem(`school_logo:${data.id}`) ||
+                localStorage.getItem('school_logo:default');
+              setSchoolLogo(data.logo_url || localLogo || null);
+            } else if (data.logo_url) {
+              setSchoolLogo(data.logo_url);
+            }
             // Synchroniser les options Franco-Arabe depuis la BDD si présentes, sinon depuis localStorage
             const localKey = `bulletin_options:${data.id}`;
-            let localPrefs: { mode?: BulletinMode; combined?: boolean } = {};
+            let localPrefs: { mode?: BulletinMode; combined?: boolean; orientation?: BulletinOrientation } = {};
             if (typeof window !== 'undefined') {
               try {
                 localPrefs = JSON.parse(localStorage.getItem(localKey) || '{}');
@@ -166,6 +221,11 @@ export default function EngineScolaire() {
               setFrancoArabicCombined(data.franco_arabic_combined);
             } else if (typeof localPrefs.combined === 'boolean') {
               setFrancoArabicCombined(localPrefs.combined);
+            }
+            if (data.franco_arabic_orientation === 'landscape' || data.franco_arabic_orientation === 'portrait') {
+              setFrancoArabicOrientation(data.franco_arabic_orientation);
+            } else if (localPrefs.orientation === 'landscape' || localPrefs.orientation === 'portrait') {
+              setFrancoArabicOrientation(localPrefs.orientation);
             }
           }
         }
@@ -189,19 +249,31 @@ export default function EngineScolaire() {
       if (typeof saved.combined === 'boolean') {
         setFrancoArabicCombined(saved.combined);
       }
+      if (saved.orientation === 'landscape' || saved.orientation === 'portrait') {
+        setFrancoArabicOrientation(saved.orientation);
+      }
+      const savedLogo = localStorage.getItem('school_logo:default');
+      if (savedLogo) {
+        setSchoolLogo(savedLogo);
+      }
     } catch { }
   }, [school?.id]);
 
-  const persistBulletinOptions = async (mode: BulletinMode, combined: boolean) => {
+  const persistBulletinOptions = async (
+    mode: BulletinMode,
+    combined: boolean,
+    orientation: BulletinOrientation = francoArabicOrientation
+  ) => {
     setBulletinMode(mode);
     setFrancoArabicCombined(combined);
+    setFrancoArabicOrientation(orientation);
     if (mode === 'classic') {
       setSectionFilter('all');
       setSelectedSubjectFilter('all');
     }
 
     if (typeof window !== 'undefined') {
-      const payload = JSON.stringify({ mode, combined });
+      const payload = JSON.stringify({ mode, combined, orientation });
       localStorage.setItem('bulletin_options:default', payload);
       if (school?.id) {
         localStorage.setItem(`bulletin_options:${school.id}`, payload);
@@ -215,12 +287,190 @@ export default function EngineScolaire() {
           .update({
             bulletin_mode: mode,
             franco_arabic_combined: combined,
+            franco_arabic_orientation: orientation,
           })
           .eq('id', school.id);
-        if (error && !isMissingColumnError(error, 'bulletin_mode') && !isMissingColumnError(error, 'franco_arabic_combined')) {
+        if (
+          error &&
+          !isMissingColumnError(error, 'bulletin_mode') &&
+          !isMissingColumnError(error, 'franco_arabic_combined') &&
+          !isMissingColumnError(error, 'franco_arabic_orientation')
+        ) {
           console.error('Erreur sauvegarde options bulletin :', error);
         }
       } catch { }
+    }
+  };
+
+  const handleLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      setLogoFeedback('Veuillez sélectionner une image (PNG, JPG, WEBP ou SVG).');
+      return;
+    }
+
+    setIsUploadingLogo(true);
+    setLogoFeedback(null);
+
+    try {
+      // Conversion en PNG haute netteté (max 400x400) : zéro problème CORS en PDF et affichage instantané
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onerror = () => reject(new Error('Lecture fichier impossible'));
+        reader.onload = () => {
+          const img = new Image();
+          img.onerror = () => reject(new Error('Image invalide'));
+          img.onload = () => {
+            const MAX_SIZE = 400;
+            let w = img.naturalWidth || img.width || MAX_SIZE;
+            let h = img.naturalHeight || img.height || MAX_SIZE;
+            if (w > MAX_SIZE || h > MAX_SIZE) {
+              const ratio = Math.min(MAX_SIZE / w, MAX_SIZE / h);
+              w = Math.round(w * ratio);
+              h = Math.round(h * ratio);
+            }
+            const canvas = document.createElement('canvas');
+            canvas.width = w;
+            canvas.height = h;
+            const ctx = canvas.getContext('2d');
+            if (!ctx) {
+              resolve(String(reader.result));
+              return;
+            }
+            ctx.imageSmoothingEnabled = true;
+            ctx.imageSmoothingQuality = 'high';
+            ctx.drawImage(img, 0, 0, w, h);
+            resolve(canvas.toDataURL('image/png'));
+          };
+          img.src = String(reader.result);
+        };
+        reader.readAsDataURL(file);
+      });
+
+      setSchoolLogo(dataUrl);
+      setSchool((prev: any) => (prev ? { ...prev, logo_url: dataUrl } : prev));
+
+      if (typeof window !== 'undefined') {
+        localStorage.setItem('school_logo:default', dataUrl);
+        if (school?.id) {
+          localStorage.setItem(`school_logo:${school.id}`, dataUrl);
+        }
+      }
+
+      if (school?.id) {
+        const { error } = await supabase
+          .from('schools')
+          .update({ logo_url: dataUrl })
+          .eq('id', school.id);
+        if (error) {
+          console.error('Erreur sauvegarde logo école :', error);
+          setLogoFeedback('Logo appliqué sur cet appareil (vérifiez la colonne logo_url dans Supabase).');
+        } else {
+          setLogoFeedback('Logo de l’école enregistré !');
+        }
+      } else {
+        setLogoFeedback('Logo appliqué aux bulletins !');
+      }
+    } catch (err) {
+      console.error('Erreur upload logo :', err);
+      setLogoFeedback('Impossible de traiter cette image.');
+    } finally {
+      setIsUploadingLogo(false);
+      if (logoFileInputRef.current) {
+        logoFileInputRef.current.value = '';
+      }
+      setTimeout(() => setLogoFeedback(null), 3500);
+    }
+  };
+
+  const handleRemoveLogo = async () => {
+    setSchoolLogo(null);
+    setSchool((prev: any) => (prev ? { ...prev, logo_url: null } : prev));
+
+    if (typeof window !== 'undefined') {
+      localStorage.removeItem('school_logo:default');
+      if (school?.id) {
+        localStorage.removeItem(`school_logo:${school.id}`);
+      }
+    }
+
+    if (school?.id) {
+      try {
+        await supabase.from('schools').update({ logo_url: null }).eq('id', school.id);
+      } catch { }
+    }
+    setLogoFeedback('Logo retiré.');
+    setTimeout(() => setLogoFeedback(null), 2500);
+  };
+
+  const openSchoolModal = () => {
+    setSchoolForm({
+      name: school?.name || '',
+      academie: school?.academie || '',
+      rive: school?.rive || '',
+      cap: school?.cap || '',
+      address: school?.address || '',
+      city: school?.city || '',
+      phone: school?.phone || '',
+    });
+    setShowSchoolModal(true);
+  };
+
+  const handleSaveSchoolInfo = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (savingSchoolInfo) return;
+    setSavingSchoolInfo(true);
+
+    const cleaned = {
+      name: schoolForm.name.trim(),
+      academie: schoolForm.academie.trim(),
+      rive: schoolForm.rive.trim(),
+      cap: schoolForm.cap.trim(),
+      address: schoolForm.address.trim(),
+      city: schoolForm.city.trim(),
+      phone: schoolForm.phone.trim(),
+    };
+
+    try {
+      setSchool((prev: any) => ({ ...(prev || {}), ...cleaned }));
+
+      if (typeof window !== 'undefined') {
+        const serialized = JSON.stringify(cleaned);
+        localStorage.setItem('bulletin_school_info:default', serialized);
+        if (school?.id) {
+          localStorage.setItem(`bulletin_school_info:${school.id}`, serialized);
+        }
+      }
+
+      if (school?.id) {
+        const { error } = await supabase
+          .from('schools')
+          .update(cleaned)
+          .eq('id', school.id);
+
+        if (error) {
+          // Tentative de secours sur les colonnes de base si certaines colonnes optionnelles n'existent pas encore
+          const { error: fallbackError } = await supabase
+            .from('schools')
+            .update({
+              name: cleaned.name,
+              address: cleaned.address,
+              city: cleaned.city,
+              phone: cleaned.phone,
+            })
+            .eq('id', school.id);
+          if (fallbackError) {
+            console.warn('Infos école enregistrées localement :', fallbackError.message);
+          }
+        }
+      }
+
+      setShowSchoolModal(false);
+      setLogoFeedback('Informations de l’école mises à jour sur les bulletins !');
+      setTimeout(() => setLogoFeedback(null), 3500);
+    } finally {
+      setSavingSchoolInfo(false);
     }
   };
 
@@ -596,7 +846,10 @@ export default function EngineScolaire() {
     return (gVal === null || gVal === undefined) && (cVal === null || cVal === undefined);
   };
 
-  const bulletinData = useMemo<BulletinStudentData[]>(() => {
+  const { bulletinData, classStats } = useMemo<{
+    bulletinData: BulletinStudentData[];
+    classStats: ClassBulletinStats;
+  }>(() => {
     const rawList = students.map(student => {
       let totalPondere = 0;
       let totalCoeffs = 0;
@@ -682,31 +935,72 @@ export default function EngineScolaire() {
         totalPointsAr,
         totalCoeffsAr,
         rang: 1,
+        isExAequo: false,
         rangFr: 1,
+        isExAequoFr: false,
         rangAr: 1,
+        isExAequoAr: false,
       };
     });
 
-    // Calcul des rangs globaux, français et arabes indépendamment
-    const rankByGlobal = [...rawList].sort((a, b) => b.moyenne - a.moyenne);
-    const rankByFr = [...rawList].sort((a, b) => b.moyenneFr - a.moyenneFr);
-    const rankByAr = [...rawList].sort((a, b) => b.moyenneAr - a.moyenneAr);
+    // Calcul des rangs avec gestion réelle des ex-aequo (1er, 1er ex, 3e...)
+    const buildRankMap = (list: typeof rawList, getScore: (s: (typeof rawList)[number]) => number) => {
+      const sorted = [...list].sort((a, b) => getScore(b) - getScore(a));
+      const scoreCounts = new Map<number, number>();
+      sorted.forEach((item) => {
+        const sc = getScore(item);
+        scoreCounts.set(sc, (scoreCounts.get(sc) || 0) + 1);
+      });
+      const map = new Map<string, { rank: number; isExAequo: boolean }>();
+      let currentRank = 1;
+      sorted.forEach((item, idx) => {
+        const sc = getScore(item);
+        if (idx > 0 && sc !== getScore(sorted[idx - 1])) {
+          currentRank = idx + 1;
+        }
+        map.set(String(item.id), {
+          rank: currentRank,
+          isExAequo: (scoreCounts.get(sc) || 0) > 1,
+        });
+      });
+      return map;
+    };
 
-    const globalRankMap = new Map<string, number>();
-    const frRankMap = new Map<string, number>();
-    const arRankMap = new Map<string, number>();
+    const computeSectionStats = (scores: number[]) => {
+      if (scores.length === 0) return { avg: 0, highest: 0, lowest: 0 };
+      const sum = scores.reduce((acc, v) => acc + v, 0);
+      return {
+        avg: sum / scores.length,
+        highest: Math.max(...scores),
+        lowest: Math.min(...scores),
+      };
+    };
 
-    rankByGlobal.forEach((s, idx) => globalRankMap.set(String(s.id), idx + 1));
-    rankByFr.forEach((s, idx) => frRankMap.set(String(s.id), idx + 1));
-    rankByAr.forEach((s, idx) => arRankMap.set(String(s.id), idx + 1));
+    const globalRankMap = buildRankMap(rawList, (s) => s.moyenne);
+    const frRankMap = buildRankMap(rawList, (s) => s.moyenneFr);
+    const arRankMap = buildRankMap(rawList, (s) => s.moyenneAr);
+
+    const computedStats: ClassBulletinStats = {
+      global: computeSectionStats(rawList.filter((s) => s.totalCoeffs > 0).map((s) => s.moyenne)),
+      fr: computeSectionStats(rawList.filter((s) => s.totalCoeffsFr > 0).map((s) => s.moyenneFr)),
+      ar: computeSectionStats(rawList.filter((s) => s.totalCoeffsAr > 0).map((s) => s.moyenneAr)),
+    };
 
     const ranked: BulletinStudentData[] = rawList
-      .map((s) => ({
-        ...s,
-        rang: globalRankMap.get(String(s.id)) || 1,
-        rangFr: frRankMap.get(String(s.id)) || 1,
-        rangAr: arRankMap.get(String(s.id)) || 1,
-      }))
+      .map((s) => {
+        const gInfo = globalRankMap.get(String(s.id)) || { rank: 1, isExAequo: false };
+        const frInfo = frRankMap.get(String(s.id)) || { rank: 1, isExAequo: false };
+        const arInfo = arRankMap.get(String(s.id)) || { rank: 1, isExAequo: false };
+        return {
+          ...s,
+          rang: gInfo.rank,
+          isExAequo: gInfo.isExAequo,
+          rangFr: frInfo.rank,
+          isExAequoFr: frInfo.isExAequo,
+          rangAr: arInfo.rank,
+          isExAequoAr: arInfo.isExAequo,
+        };
+      })
       .sort((a, b) => {
         if (isFrancoArabic && !francoArabicCombined) {
           if (a.totalCoeffsFr > 0 || b.totalCoeffsFr > 0) {
@@ -717,7 +1011,10 @@ export default function EngineScolaire() {
         return b.moyenne - a.moyenne;
       });
 
-    return ranked.filter(s => `${s.first_name} ${s.last_name}`.toLowerCase().includes(searchBulletins.toLowerCase()));
+    return {
+      bulletinData: ranked.filter(s => `${s.first_name} ${s.last_name}`.toLowerCase().includes(searchBulletins.toLowerCase())),
+      classStats: computedStats,
+    };
   }, [students, subjects, frenchSubjects, rawGrades, isSecondCycle, searchBulletins, isFrancoArabic, francoArabicCombined]);
 
   const getMention = (m: number) => {
@@ -750,83 +1047,321 @@ export default function EngineScolaire() {
     return String(rawVal);
   };
 
-  const applyScaleToFit = (el: HTMLElement, isLandscape = false) => {
-    el.style.transform = '';
-    el.style.transformOrigin = '';
-    el.style.lineHeight = '';
-    el.style.fontSize = '';
-    let needsAttach = !el.isConnected;
-    if (needsAttach) {
-      document.body.appendChild(el);
-    }
-    const h = el.scrollHeight;
-    if (needsAttach) {
-      document.body.removeChild(el);
-    }
-    const mmToPx = (mm: number) => mm * (96 / 25.4);
-    const TARGET_HEIGHT_PX = isLandscape ? mmToPx(210) - 8 : mmToPx(297) - 20;
-    if (h > TARGET_HEIGHT_PX) {
-      const scale = Math.max(0.55, TARGET_HEIGHT_PX / h);
-      el.style.transformOrigin = 'top left';
-      el.style.transform = `scale(${scale})`;
-      if (!isLandscape) {
-        el.style.lineHeight = '1.05';
-        el.style.fontSize = `calc(1rem * ${scale})`;
-      }
-      return () => {
-        el.style.transform = '';
-        el.style.transformOrigin = '';
-        el.style.lineHeight = '';
-        el.style.fontSize = '';
-      };
-    }
-    return () => { };
+  const waitForImages = async (container: HTMLElement) => {
+    const imgs = Array.from(container.querySelectorAll('img'));
+    await Promise.all(
+      imgs.map(
+        (img) =>
+          new Promise<void>((resolve) => {
+            if (img.complete && img.naturalWidth > 0) {
+              resolve();
+              return;
+            }
+            const done = () => resolve();
+            img.onload = done;
+            img.onerror = done;
+            setTimeout(done, 1500);
+          })
+      )
+    );
   };
 
-  const downloadPDF = async (student: any) => {
-    const [{ jsPDF }, html2canvas] = await Promise.all([
-      import('jspdf').then(m => ({ jsPDF: (m as any).jsPDF || (m as any).default?.jsPDF || (m as any).default })),
-      import('html2canvas').then(m => (m as any).default || m)
-    ]);
-    const element = document.getElementById(`bulletin-pdf-${student.id}`);
-    if (!element) return;
-    const isLandscape = isFrancoArabic;
-    const clone = element.cloneNode(true) as HTMLElement;
-    clone.style.display = isLandscape ? 'flex' : 'block';
-    clone.style.width = isLandscape ? '297mm' : '210mm';
-    clone.style.boxSizing = 'border-box';
-    clone.style.position = 'fixed';
-    clone.style.left = '-9999px';
-    clone.style.top = '0';
-    document.body.appendChild(clone);
-    const reset = applyScaleToFit(clone, isLandscape);
+  const buildStandaloneBulletinHtml = (
+    htmlBlocks: string,
+    isLandscape: boolean,
+    docTitle: string
+  ) => {
+    const pageSize = isLandscape ? 'A4 landscape' : 'A4 portrait';
+    return `<!DOCTYPE html>
+      <html lang="fr">
+        <head>
+          <meta charset="utf-8" />
+          <title>${docTitle}</title>
+          <style>
+            @page {
+              size: ${pageSize};
+              margin: 0;
+            }
+            * {
+              box-sizing: border-box;
+              -webkit-print-color-adjust: exact !important;
+              print-color-adjust: exact !important;
+            }
+            html, body {
+              margin: 0;
+              padding: 0;
+              background: #ffffff;
+              color: #0f172a;
+              font-family: "Inter", "Segoe UI", "Helvetica Neue", Helvetica, Arial, sans-serif;
+              line-height: 1.35;
+              -webkit-font-smoothing: antialiased;
+            }
+            table {
+              border-collapse: collapse;
+            }
+            th, td {
+              vertical-align: middle;
+            }
+            img {
+              display: block;
+            }
+          </style>
+        </head>
+        <body>${htmlBlocks}</body>
+      </html>`;
+  };
+
+  // IMPRESSION / PDF 100% VECTORIEL NATIF (NETTETE INFINIE SANS PIXELS)
+  const printBulletins = (targetStudents: BulletinStudentData[]) => {
+    if (targetStudents.length === 0 || typeof window === 'undefined') return;
+    const isLandscape = isEffectiveLandscape;
+    const htmlBlocks = targetStudents
+      .map((student) => {
+        const el = document.getElementById(`bulletin-pdf-${student.id}`);
+        return el ? el.outerHTML : '';
+      })
+      .filter(Boolean)
+      .join('');
+
+    if (!htmlBlocks) return;
+
+    const iframe = document.createElement('iframe');
+    iframe.style.position = 'fixed';
+    iframe.style.right = '0';
+    iframe.style.bottom = '0';
+    iframe.style.width = '0';
+    iframe.style.height = '0';
+    iframe.style.border = '0';
+    document.body.appendChild(iframe);
+
+    const doc = iframe.contentWindow?.document;
+    if (!doc) {
+      document.body.removeChild(iframe);
+      return;
+    }
+
+    doc.open();
+    doc.write(
+      buildStandaloneBulletinHtml(
+        htmlBlocks,
+        isLandscape,
+        `Bulletins - ${school?.name || 'École'} - ${period}`
+      )
+    );
+    doc.close();
+
+    const triggerPrint = () => {
+      try {
+        iframe.contentWindow?.focus();
+        iframe.contentWindow?.print();
+      } finally {
+        setTimeout(() => {
+          if (iframe.parentNode) {
+            iframe.parentNode.removeChild(iframe);
+          }
+        }, 1200);
+      }
+    };
+
+    setTimeout(triggerPrint, 350);
+  };
+
+  const inlineAllImages = async (container: HTMLElement) => {
+    const imgs = Array.from(container.querySelectorAll('img'));
+    await Promise.all(
+      imgs.map(async (img) => {
+        const src = img.getAttribute('src');
+        if (!src || src.startsWith('data:')) return;
+        try {
+          const res = await fetch(src, { mode: 'cors' });
+          const blob = await res.blob();
+          const dataUrl = await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onloadend = () => resolve(String(reader.result));
+            reader.onerror = reject;
+            reader.readAsDataURL(blob);
+          });
+          img.setAttribute('src', dataUrl);
+        } catch {
+          // Conserver le src d'origine si le fetch CORS échoue
+        }
+      })
+    );
+  };
+
+  const renderDomViaNativeSvg = async (
+    targetEl: HTMLElement,
+    fullWidth: number,
+    fullHeight: number,
+    scale = 3
+  ): Promise<HTMLCanvasElement> => {
+    const serializer = new XMLSerializer();
+    const serializedHtml = serializer.serializeToString(targetEl);
+
+    const svgMarkup = `<svg xmlns="http://www.w3.org/2000/svg" width="${fullWidth}" height="${fullHeight}" viewBox="0 0 ${fullWidth} ${fullHeight}">
+      <foreignObject x="0" y="0" width="100%" height="100%">
+        <div xmlns="http://www.w3.org/1999/xhtml" style="width:${fullWidth}px;height:${fullHeight}px;margin:0;padding:0;background:#ffffff;color:#0f172a;font-family:'Segoe UI','Helvetica Neue',Helvetica,Arial,sans-serif;line-height:1.35;-webkit-font-smoothing:antialiased;">
+          <style>
+            * { box-sizing: border-box; }
+            table { border-collapse: collapse; }
+            th, td { vertical-align: middle; }
+            img { display: block; }
+          </style>
+          ${serializedHtml}
+        </div>
+      </foreignObject>
+    </svg>`;
+
+    const svgDataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgMarkup)}`;
+
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const image = new Image();
+      image.onload = () => resolve(image);
+      image.onerror = (err) => reject(err);
+      image.src = svgDataUrl;
+    });
+
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(fullWidth * scale);
+    canvas.height = Math.round(fullHeight * scale);
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('Contexte canvas indisponible');
+    }
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.scale(scale, scale);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(img, 0, 0, fullWidth, fullHeight);
+
+    // Vérifier immédiatement que l'export PNG est autorisé (pas de tainting navigateur)
+    canvas.toDataURL('image/png');
+    return canvas;
+  };
+
+  // RENDU PDF TELECHARGEABLE VIA LE MOTEUR NATIF DU NAVIGATEUR (IDENTIQUE AU PIXEL PRES A IMPRIMER)
+  // Utilise le même iframe isolé + rendu natif SVG foreignObject 300 DPI (avec fallback html2canvas)
+  const renderBulletinCloneToCanvas = async (
+    element: HTMLElement,
+    isLandscape: boolean,
+    html2canvas: any
+  ) => {
+    const iframe = document.createElement('iframe');
+    iframe.style.position = 'fixed';
+    iframe.style.left = '-99999px';
+    iframe.style.top = '0';
+    iframe.style.width = isLandscape ? '297mm' : '210mm';
+    iframe.style.height = isLandscape ? '210mm' : '297mm';
+    iframe.style.border = '0';
+    iframe.style.background = '#ffffff';
+    iframe.style.pointerEvents = 'none';
+    document.body.appendChild(iframe);
+
     try {
-      const canvas = await (html2canvas as any)(clone, { scale: 2, useCORS: true, backgroundColor: '#ffffff' });
-      const imgData = canvas.toDataURL('image/jpeg', 0.98);
+      const iframeDoc = iframe.contentWindow?.document;
+      if (!iframeDoc) {
+        throw new Error('Impossible de créer le document isolé pour le PDF');
+      }
+
+      iframeDoc.open();
+      iframeDoc.write(
+        buildStandaloneBulletinHtml(
+          element.outerHTML,
+          isLandscape,
+          `Bulletin - ${school?.name || 'École'}`
+        )
+      );
+      iframeDoc.close();
+
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      if ((iframeDoc as any).fonts?.ready) {
+        try {
+          await (iframeDoc as any).fonts.ready;
+        } catch { }
+      }
+
+      const targetEl = iframeDoc.body.firstElementChild as HTMLElement | null;
+      if (!targetEl) {
+        throw new Error('Contenu du bulletin introuvable dans le document isolé');
+      }
+
+      await inlineAllImages(targetEl);
+      await waitForImages(targetEl);
+
+      const fullWidth = targetEl.scrollWidth;
+      const fullHeight = targetEl.scrollHeight;
+      iframe.style.width = `${fullWidth}px`;
+      iframe.style.height = `${fullHeight}px`;
+
+      // 1. Rendu natif navigateur (même moteur Blink que le bouton Imprimer : rowSpan, alignements, polices 100% identiques)
+      try {
+        return await renderDomViaNativeSvg(targetEl, fullWidth, fullHeight, 3);
+      } catch (nativeErr) {
+        console.warn('Fallback html2canvas utilisé pour le PDF :', nativeErr);
+      }
+
+      // 2. Fallback html2canvas si un navigateur restreint foreignObject
+      const canvas = await html2canvas(targetEl, {
+        scale: 3,
+        useCORS: true,
+        allowTaint: false,
+        backgroundColor: '#ffffff',
+        logging: false,
+        scrollX: 0,
+        scrollY: 0,
+        width: fullWidth,
+        height: fullHeight,
+        windowWidth: fullWidth,
+        windowHeight: fullHeight,
+      });
+      return canvas;
+    } finally {
+      if (iframe.parentNode) {
+        iframe.parentNode.removeChild(iframe);
+      }
+    }
+  };
+
+  const downloadPDF = async (student: BulletinStudentData) => {
+    setIsExportingPdf(true);
+    try {
+      const [{ jsPDF }, html2canvas] = await Promise.all([
+        import('jspdf').then(m => ({ jsPDF: (m as any).jsPDF || (m as any).default?.jsPDF || (m as any).default })),
+        import('html2canvas').then(m => (m as any).default || m)
+      ]);
+      const element = document.getElementById(`bulletin-pdf-${student.id}`);
+      if (!element) return;
+      const isLandscape = isEffectiveLandscape;
+      const canvas = await renderBulletinCloneToCanvas(element, isLandscape, html2canvas);
+      const imgData = canvas.toDataURL('image/png');
       const pdf = new (jsPDF as any)({
         unit: 'mm',
         format: 'a4',
         orientation: isLandscape ? 'landscape' : 'portrait',
+        compress: true,
       });
       const pageWidthMM = pdf.internal.pageSize.getWidth();
       const pageHeightMM = pdf.internal.pageSize.getHeight();
-      const imgProps = (pdf as any).getImageProperties(imgData);
       let pdfW = pageWidthMM;
-      let pdfH = (imgProps.height * pdfW) / imgProps.width;
+      let pdfH = (canvas.height * pdfW) / canvas.width;
       if (pdfH > pageHeightMM) {
         const scale = pageHeightMM / pdfH;
         pdfW = pdfW * scale;
         pdfH = pageHeightMM;
       }
       const x = (pageWidthMM - pdfW) / 2;
-      const y = isLandscape ? (pageHeightMM - pdfH) / 2 : 0;
-      pdf.addImage(imgData, 'JPEG', x, y, pdfW, pdfH);
-      const suffix = isLandscape ? '_FrancoArabe' : '';
+      const y = 0;
+      pdf.addImage(imgData, 'PNG', x, y, pdfW, pdfH, undefined, 'FAST');
+      const suffix = isFrancoArabic
+        ? `_FrancoArabe_${isLandscape ? 'Paysage' : 'Portrait'}`
+        : '';
       const filename = `Bulletin${suffix}_${student.first_name}_${student.last_name}_${period}.pdf`;
       pdf.save(filename);
+    } catch (error) {
+      console.error('Erreur lors de la génération du PDF :', error);
     } finally {
-      reset();
-      document.body.removeChild(clone);
+      setIsExportingPdf(false);
     }
   };
 
@@ -838,11 +1373,12 @@ export default function EngineScolaire() {
         import('jspdf').then(m => ({ jsPDF: (m as any).jsPDF || (m as any).default?.jsPDF || (m as any).default })),
         import('html2canvas').then(m => (m as any).default || m)
       ]);
-      const isLandscape = isFrancoArabic;
+      const isLandscape = isEffectiveLandscape;
       const pdf = new (jsPDF as any)({
         unit: 'mm',
         format: 'a4',
         orientation: isLandscape ? 'landscape' : 'portrait',
+        compress: true,
       });
       const pageWidthMM = pdf.internal.pageSize.getWidth();
       const pageHeightMM = pdf.internal.pageSize.getHeight();
@@ -851,74 +1387,33 @@ export default function EngineScolaire() {
         const student = bulletinData[i];
         const element = document.getElementById(`bulletin-pdf-${student.id}`);
         if (!element) continue;
-        const clone = element.cloneNode(true) as HTMLElement;
-        clone.style.display = isLandscape ? 'flex' : 'block';
-        clone.style.width = isLandscape ? '297mm' : '210mm';
-        clone.style.boxSizing = 'border-box';
-        if (!isLandscape) {
-          clone.style.padding = '16px';
-          clone.style.fontSize = '12px';
-          clone.style.lineHeight = '1.1';
-        }
-        try {
-          Array.from(clone.querySelectorAll('img')).forEach((img: any) => {
-            img.style.maxWidth = '100%';
-            img.style.height = 'auto';
-          });
-        } catch (_) { }
-        clone.style.position = 'fixed';
-        clone.style.left = '-9999px';
-        clone.style.top = '0';
-        document.body.appendChild(clone);
-        const resetScale = applyScaleToFit(clone, isLandscape);
-        const canvas = await (html2canvas as any)(clone, { scale: 2, useCORS: true, backgroundColor: '#ffffff' });
-        const imgData = canvas.toDataURL('image/jpeg', 0.98);
-        const imgProps = (pdf as any).getImageProperties(imgData);
+
+        const canvas = await renderBulletinCloneToCanvas(element, isLandscape, html2canvas);
+        const imgData = canvas.toDataURL('image/png');
 
         let renderW = pageWidthMM;
-        let renderH = (imgProps.height * renderW) / imgProps.width;
-        let x = 0;
-        let y = 0;
-
-        if (isLandscape) {
-          if (renderH > pageHeightMM) {
-            const scale = pageHeightMM / renderH;
-            renderW = renderW * scale;
-            renderH = pageHeightMM;
-          }
-          x = (pageWidthMM - renderW) / 2;
-          y = (pageHeightMM - renderH) / 2;
-        } else {
-          const pxToMm = (px: number) => (px * 25.4) / 96;
-          const imgWmm = pxToMm(imgProps.width);
-          const imgHmm = pxToMm(imgProps.height);
-          const pageMarginMM = 10;
-          const maxW = pageWidthMM - pageMarginMM * 2;
-          const maxH = pageHeightMM - pageMarginMM * 2;
-          renderW = Math.min(imgWmm, maxW);
-          renderH = (imgHmm * renderW) / imgWmm;
-          if (renderH > maxH) {
-            renderH = maxH;
-            renderW = (imgWmm * renderH) / imgHmm;
-          }
-          x = (pageWidthMM - renderW) / 2;
-          y = pageMarginMM;
+        let renderH = (canvas.height * renderW) / canvas.width;
+        if (renderH > pageHeightMM) {
+          const scale = pageHeightMM / renderH;
+          renderW = renderW * scale;
+          renderH = pageHeightMM;
         }
+        const x = (pageWidthMM - renderW) / 2;
+        const y = 0;
 
         if (i > 0) pdf.addPage();
-        pdf.addImage(imgData, 'JPEG', x, y, renderW, renderH);
-        try {
-          resetScale();
-        } catch (_) { }
-        document.body.removeChild(clone);
+        pdf.addImage(imgData, 'PNG', x, y, renderW, renderH, undefined, 'FAST');
       }
       const className = classes.find(c => c.id === selectedClassId)?.name || 'Classe';
-      const suffix = isLandscape ? '_FrancoArabe' : '';
+      const suffix = isFrancoArabic
+        ? `_FrancoArabe_${isLandscape ? 'Paysage' : 'Portrait'}`
+        : '';
       pdf.save(`Bulletins_Complets${suffix}_${className}_${period}.pdf`);
     } catch (error) {
       console.error("Erreur lors de la génération du PDF groupé", error);
+    } finally {
+      setIsExportingPdf(false);
     }
-    setIsExportingPdf(false);
   };
 
   const flashDeletedFeedback = (keys: string[]) => {
@@ -1271,26 +1766,82 @@ export default function EngineScolaire() {
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
 
           <div className="flex items-center gap-3">
-            {loadingSchool ? (
-              <div className="w-10 h-10 rounded-xl bg-blue-50 flex items-center justify-center text-blue-600 animate-pulse">
-                <BarChart3 size={20} />
-              </div>
-            ) : school?.logo_url ? (
-              <img src={school.logo_url} alt="Logo" className="w-10 h-10 rounded-xl object-cover border border-slate-200" />
-            ) : (
-              <div className="w-10 h-10 rounded-xl bg-blue-600 text-white flex items-center justify-center font-bold">
-                <BarChart3 size={20} />
-              </div>
-            )}
+            <input
+              ref={logoFileInputRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp,image/svg+xml"
+              onChange={handleLogoUpload}
+              className="hidden"
+            />
+            <div className="relative group shrink-0">
+              {loadingSchool ? (
+                <div className="w-11 h-11 rounded-xl bg-blue-50 flex items-center justify-center text-blue-600 animate-pulse">
+                  <BarChart3 size={20} />
+                </div>
+              ) : effectiveLogoSrc ? (
+                <button
+                  type="button"
+                  onClick={() => !isReadOnly && logoFileInputRef.current?.click()}
+                  title="Changer le logo de l'école (apparaît sur les bulletins)"
+                  className="w-11 h-11 rounded-xl bg-white border border-slate-200 p-1 flex items-center justify-center overflow-hidden hover:border-blue-500 transition cursor-pointer"
+                >
+                  <img src={effectiveLogoSrc} alt="Logo" className="w-full h-full object-contain" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => !isReadOnly && logoFileInputRef.current?.click()}
+                  title="Uploader le logo de l'école"
+                  className="w-11 h-11 rounded-xl bg-blue-600 hover:bg-blue-700 text-white flex items-center justify-center font-bold transition cursor-pointer"
+                >
+                  <BarChart3 size={20} />
+                </button>
+              )}
+            </div>
 
             <div>
-              <div className="flex items-center gap-2 mb-0.5">
+              <div className="flex items-center gap-2 mb-0.5 flex-wrap">
                 <span className="w-2 h-2 rounded-full bg-blue-600 shrink-0" />
                 <span className="text-xs font-bold uppercase tracking-wider text-slate-500">Bulletins de Notes</span>
+                {!isReadOnly && (
+                  <div className="inline-flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => logoFileInputRef.current?.click()}
+                      disabled={isUploadingLogo}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 hover:bg-blue-50 text-slate-600 hover:text-blue-700 text-[10px] font-bold transition cursor-pointer disabled:opacity-50"
+                    >
+                      {isUploadingLogo ? <Loader2 size={11} className="animate-spin" /> : <Upload size={11} />}
+                      <span>{effectiveLogoSrc ? 'Changer logo' : 'Ajouter logo'}</span>
+                    </button>
+                    {effectiveLogoSrc && (
+                      <button
+                        type="button"
+                        onClick={handleRemoveLogo}
+                        title="Retirer le logo"
+                        className="p-0.5 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer"
+                      >
+                        <X size={12} />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={openSchoolModal}
+                      title="Modifier les informations de l'école affichées sur les bulletins"
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 hover:bg-blue-50 text-slate-600 hover:text-blue-700 text-[10px] font-bold transition cursor-pointer"
+                    >
+                      <Building2 size={11} />
+                      <span>Infos école</span>
+                    </button>
+                  </div>
+                )}
               </div>
               <h1 className="text-xl sm:text-2xl font-extrabold tracking-tight text-slate-900 capitalize">
                 {school?.name || 'Gestion des Évaluations'}
               </h1>
+              {logoFeedback && (
+                <p className="text-[11px] font-bold text-emerald-600 mt-0.5">{logoFeedback}</p>
+              )}
             </div>
           </div>
 
@@ -1362,67 +1913,101 @@ export default function EngineScolaire() {
             </div>
           </div>
 
-          {/* OPTIONS FORMAT BULLETIN : CLASSIQUE VS FRANCO-ARABE */}
-          <div className="pt-3.5 border-t border-slate-100 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-            <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
+          {/* OPTIONS FORMAT BULLETIN : CLASSIQUE VS FRANCO-ARABE + ORIENTATION + CALCUL */}
+          <div className="pt-3.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-col sm:flex-row sm:items-center gap-2">
               <div className="flex items-center gap-1.5 text-slate-500 shrink-0">
                 <Languages size={14} className="text-blue-600" />
-                <span className="text-[11px] font-bold uppercase tracking-wider">Modèle de bulletin :</span>
+                <span className="text-[11px] font-bold uppercase tracking-wider">Modèle :</span>
               </div>
 
               <div className="inline-flex items-center gap-1 bg-slate-100 p-1 rounded-xl self-start">
                 <button
                   type="button"
-                  onClick={() => persistBulletinOptions('classic', francoArabicCombined)}
+                  onClick={() => persistBulletinOptions('classic', francoArabicCombined, francoArabicOrientation)}
                   className={`px-3 py-1.5 rounded-lg text-[11px] font-bold transition cursor-pointer ${!isFrancoArabic
                       ? 'bg-white text-slate-900 shadow-2xs'
                       : 'text-slate-500 hover:text-slate-800'
                     }`}
                 >
-                  Classique (Portrait)
+                  Classique
                 </button>
                 <button
                   type="button"
-                  onClick={() => persistBulletinOptions('franco_arabic', francoArabicCombined)}
+                  onClick={() => persistBulletinOptions('franco_arabic', francoArabicCombined, francoArabicOrientation)}
                   className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-bold transition cursor-pointer ${isFrancoArabic
                       ? 'bg-emerald-600 text-white shadow-2xs'
                       : 'text-slate-500 hover:text-slate-800'
                     }`}
                 >
-                  <Columns2 size={13} />
-                  <span>Franco-Arabe (Paysage)</span>
+                  <Languages size={13} />
+                  <span>Franco-Arabe</span>
                 </button>
               </div>
             </div>
 
             {isFrancoArabic && (
-              <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
-                <div className="flex items-center gap-1.5 text-slate-500 shrink-0">
-                  <Calculator size={14} className="text-emerald-600" />
-                  <span className="text-[11px] font-bold uppercase tracking-wider">Calcul :</span>
+              <div className="flex flex-wrap items-center gap-3">
+                {/* Choix Orientation Paysage vs Portrait dédié */}
+                <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 shrink-0">
+                    Format :
+                  </span>
+                  <div className="inline-flex items-center gap-1 bg-slate-100 p-1 rounded-xl self-start">
+                    <button
+                      type="button"
+                      onClick={() => persistBulletinOptions('franco_arabic', francoArabicCombined, 'landscape')}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition cursor-pointer ${francoArabicOrientation === 'landscape'
+                          ? 'bg-white text-slate-900 shadow-2xs'
+                          : 'text-slate-500 hover:text-slate-800'
+                        }`}
+                    >
+                      <Columns2 size={13} />
+                      <span>Paysage</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => persistBulletinOptions('franco_arabic', francoArabicCombined, 'portrait')}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition cursor-pointer ${francoArabicOrientation === 'portrait'
+                          ? 'bg-blue-600 text-white shadow-2xs'
+                          : 'text-slate-500 hover:text-slate-800'
+                        }`}
+                    >
+                      <RectangleVertical size={13} />
+                      <span>Portrait</span>
+                    </button>
+                  </div>
                 </div>
 
-                <div className="inline-flex items-center gap-1 bg-slate-100 p-1 rounded-xl self-start">
-                  <button
-                    type="button"
-                    onClick={() => persistBulletinOptions('franco_arabic', false)}
-                    className={`px-3 py-1.5 rounded-lg text-[11px] font-bold transition cursor-pointer ${!francoArabicCombined
-                        ? 'bg-white text-slate-900 shadow-2xs'
-                        : 'text-slate-500 hover:text-slate-800'
-                      }`}
-                  >
-                    Séparés (FR | AR)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => persistBulletinOptions('franco_arabic', true)}
-                    className={`px-3 py-1.5 rounded-lg text-[11px] font-bold transition cursor-pointer ${francoArabicCombined
-                        ? 'bg-slate-900 text-white shadow-2xs'
-                        : 'text-slate-500 hover:text-slate-800'
-                      }`}
-                  >
-                    Rassemblés (FR + AR)
-                  </button>
+                {/* Choix Calcul Séparés vs Rassemblés */}
+                <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                  <div className="flex items-center gap-1 text-slate-500 shrink-0">
+                    <Calculator size={13} className="text-emerald-600" />
+                    <span className="text-[11px] font-bold uppercase tracking-wider">Calcul :</span>
+                  </div>
+
+                  <div className="inline-flex items-center gap-1 bg-slate-100 p-1 rounded-xl self-start">
+                    <button
+                      type="button"
+                      onClick={() => persistBulletinOptions('franco_arabic', false, francoArabicOrientation)}
+                      className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition cursor-pointer ${!francoArabicCombined
+                          ? 'bg-white text-slate-900 shadow-2xs'
+                          : 'text-slate-500 hover:text-slate-800'
+                        }`}
+                    >
+                      Séparés
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => persistBulletinOptions('franco_arabic', true, francoArabicOrientation)}
+                      className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition cursor-pointer ${francoArabicCombined
+                          ? 'bg-slate-900 text-white shadow-2xs'
+                          : 'text-slate-500 hover:text-slate-800'
+                        }`}
+                    >
+                      Rassemblés
+                    </button>
+                  </div>
                 </div>
               </div>
             )}
@@ -1867,12 +2452,12 @@ export default function EngineScolaire() {
                         : 'bg-blue-50 text-blue-700 border-blue-200'
                       }`}>
                       {isFrancoArabic
-                        ? `Franco-Arabe • Paysage (${francoArabicCombined ? 'Combiné' : 'Séparé'})`
+                        ? `Franco-Arabe • ${isEffectiveLandscape ? 'Paysage' : 'Portrait'} (${francoArabicCombined ? 'Combiné' : 'Séparé'})`
                         : 'Classique • Portrait'}
                     </span>
                   </div>
 
-                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
                     <div className="relative">
                       <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={14} />
                       <input
@@ -1880,13 +2465,23 @@ export default function EngineScolaire() {
                         value={searchBulletins}
                         onChange={(e) => setSearchBulletins(e.target.value)}
                         placeholder="Rechercher un élève..."
-                        className="w-full sm:w-52 pl-9 pr-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-800 outline-none focus:border-blue-600 transition"
+                        className="w-full sm:w-48 pl-9 pr-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-800 outline-none focus:border-blue-600 transition"
                       />
                     </div>
                     <button
+                      type="button"
+                      onClick={() => printBulletins(bulletinData)}
+                      disabled={bulletinData.length === 0}
+                      title="Impression ou Enregistrer en PDF 100% vectoriel ultra net"
+                      className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 bg-white hover:bg-slate-50 text-slate-800 border border-slate-200 rounded-xl text-xs font-bold transition disabled:opacity-40 shadow-xs cursor-pointer"
+                    >
+                      <Printer size={14} className="text-blue-600" />
+                      <span>Imprimer (Vectoriel)</span>
+                    </button>
+                    <button
                       onClick={downloadAllInOnePDF}
                       disabled={isExportingPdf || bulletinData.length === 0}
-                      className={`inline-flex items-center justify-center gap-2 px-5 py-2.5 text-white rounded-xl text-xs font-bold transition disabled:opacity-40 shadow-xs cursor-pointer ${isFrancoArabic
+                      className={`inline-flex items-center justify-center gap-2 px-4 py-2.5 text-white rounded-xl text-xs font-bold transition disabled:opacity-40 shadow-xs cursor-pointer ${isFrancoArabic
                           ? 'bg-emerald-600 hover:bg-emerald-700'
                           : 'bg-blue-600 hover:bg-blue-700'
                         }`}
@@ -1894,10 +2489,10 @@ export default function EngineScolaire() {
                       <Download size={14} />
                       <span>
                         {isExportingPdf
-                          ? 'Génération du PDF...'
+                          ? 'Génération HD...'
                           : isFrancoArabic
-                            ? 'Télécharger tous (Paysage)'
-                            : 'Télécharger tous les bulletins'}
+                            ? `PDF HD (${isEffectiveLandscape ? 'Paysage' : 'Portrait'})`
+                            : 'Télécharger tous (PDF HD)'}
                       </span>
                     </button>
                   </div>
@@ -1914,15 +2509,15 @@ export default function EngineScolaire() {
                         </div>
                         {!isFrancoArabic ? (
                           <span className="text-xs font-black px-2.5 py-1 rounded-md bg-blue-50 text-blue-700 border border-blue-100 shrink-0">
-                            Rang : {s.rang} / {students.length}
+                            Rang : {formatRankFr(s.rang, s.isExAequo)} / {students.length}
                           </span>
                         ) : francoArabicCombined ? (
                           <span className="text-xs font-black px-2.5 py-1 rounded-md bg-slate-900 text-white shrink-0">
-                            Rang Global : {s.rang} / {students.length}
+                            Rang Global : {formatRankFr(s.rang, s.isExAequo)} / {students.length}
                           </span>
                         ) : (
                           <span className="text-[10px] font-black uppercase px-2 py-1 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 shrink-0">
-                            2 Bulletins • Paysage
+                            {isEffectiveLandscape ? '2 Volets • Paysage' : 'Bilingue • Portrait'}
                           </span>
                         )}
                       </div>
@@ -1968,7 +2563,7 @@ export default function EngineScolaire() {
                                   Section Français
                                 </span>
                                 <span className="text-[10px] font-black px-2 py-0.5 rounded bg-white text-blue-700 border border-blue-100">
-                                  Rang {s.totalCoeffsFr > 0 ? s.rangFr : '—'}/{students.length}
+                                  Rang {s.totalCoeffsFr > 0 ? formatRankFr(s.rangFr, s.isExAequoFr) : '—'}/{students.length}
                                 </span>
                               </div>
                               <div className="flex items-baseline justify-between">
@@ -2008,7 +2603,7 @@ export default function EngineScolaire() {
                                   Section Arabe
                                 </span>
                                 <span className="text-[10px] font-black px-2 py-0.5 rounded bg-white text-emerald-700 border border-emerald-100">
-                                  Rang {s.totalCoeffsAr > 0 ? s.rangAr : '—'}/{students.length}
+                                  Rang {s.totalCoeffsAr > 0 ? formatRankFr(s.rangAr, s.isExAequoAr) : '—'}/{students.length}
                                 </span>
                               </div>
                               <div className="flex items-baseline justify-between">
@@ -2050,7 +2645,7 @@ export default function EngineScolaire() {
                                   Moyenne Générale Combinée (FR + AR)
                                 </span>
                                 <span className="text-xs font-extrabold text-emerald-300">
-                                  {getMention(s.moyenne)} • Rang {s.rang}/{students.length}
+                                  {getMention(s.moyenne)} • Rang {formatRankFr(s.rang, s.isExAequo)}/{students.length}
                                 </span>
                               </div>
                               <span className="text-xl font-black text-white shrink-0">
@@ -2062,24 +2657,34 @@ export default function EngineScolaire() {
                         </>
                       )}
 
-                      <button
-                        onClick={() => downloadPDF(s)}
-                        className="w-full py-2.5 border border-slate-200 hover:bg-slate-50 text-slate-800 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer"
-                      >
-                        <FileText size={14} className={isFrancoArabic ? 'text-emerald-600' : 'text-blue-600'} />
-                        <span>
-                          {isFrancoArabic
-                            ? 'Télécharger le bulletin Franco-Arabe (Paysage)'
-                            : 'Télécharger le bulletin'}
-                        </span>
-                      </button>
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => downloadPDF(s)}
+                          disabled={isExportingPdf}
+                          className="py-2.5 px-3 border border-slate-200 hover:bg-slate-50 text-slate-800 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                        >
+                          <FileText size={14} className={isFrancoArabic ? 'text-emerald-600' : 'text-blue-600'} />
+                          <span>PDF HD</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => printBulletins([s])}
+                          title="Imprimer ou Enregistrer en PDF vectoriel 100% net"
+                          className="py-2.5 px-3 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 cursor-pointer"
+                        >
+                          <Printer size={14} />
+                          <span>Imprimer</span>
+                        </button>
+                      </div>
 
-                      {/* Template PDF Masqué : Classique (Portrait) OU Franco-Arabe (Paysage 2 volets) */}
+                      {/* Templates PDF Haute Définition : Classique Portrait OU Franco-Arabe (Paysage / Portrait dédié) */}
                       <div style={{ position: 'absolute', top: '-10000px', left: 0 }}>
                         {isFrancoArabic ? (
                           <FrancoArabicBulletinPdf
                             student={s}
                             school={school}
+                            logoSrc={effectiveLogoSrc}
                             classNameLabel={classes.find(c => c.id === selectedClassId)?.name || ''}
                             period={period}
                             year={year}
@@ -2087,195 +2692,26 @@ export default function EngineScolaire() {
                             baseScale={baseScale}
                             totalStudents={students.length}
                             isCombined={francoArabicCombined}
+                            orientation={francoArabicOrientation}
+                            classStats={classStats}
                             getMention={getMention}
                             getAppreciation={getAppreciation}
                           />
                         ) : (
-                          <div
-                            id={`bulletin-pdf-${s.id}`}
-                            style={{
-                              padding: '40px',
-                              background: 'white',
-                              color: '#0f172a',
-                              fontFamily: '"Inter", "Helvetica Neue", Helvetica, Arial, sans-serif',
-                              width: '210mm',
-                              minHeight: '297mm',
-                              boxSizing: 'border-box',
-                              pageBreakAfter: 'always',
-                              breakAfter: 'page',
-                              pageBreakInside: 'avoid'
-                            }}
-                          >
-                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '35px' }}>
-                              <div>
-                                <h1 style={{ margin: 0, fontSize: '28px', fontWeight: '900', color: '#4f46e5', letterSpacing: '-0.5px' }}>
-                                  {school?.name || 'Ecole'}
-                                </h1>
-                                <h2 style={{ margin: '8px 0 0 0', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '2px', color: '#64748b', fontWeight: 'bold' }}>
-                                  {school?.academie ? `${school.academie}` : ''} {school?.rive ? `• ${school.rive}` : ''}
-                                </h2>
-                                <h3 style={{ margin: '4px 0 0 0', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '1px', color: '#94a3b8' }}>
-                                  {school?.cap ? ` ${school.cap}` : ''}
-                                </h3>
-                                <h3 style={{ margin: '6px 0 0 0', fontSize: '10px', color: '#94a3b8' }}>
-                                  {school?.address || ''}{school?.city ? `, ${school.city}` : ''}{school?.phone ? ` • ${school.phone}` : ''}
-                                </h3>
-                              </div>
-                              <div style={{ textAlign: 'right' }}>
-                                <div style={{ display: 'inline-block', background: '#4f46e5', color: 'white', padding: '8px 16px', borderRadius: '20px', fontSize: '14px', fontWeight: 'bold', textTransform: 'uppercase', letterSpacing: '1px', marginBottom: '8px' }}>
-                                  Bulletin de Notes
-                                </div>
-                                <p style={{ margin: 0, fontSize: '13px', fontWeight: '600', color: '#334155' }}>
-                                  Période : <span style={{ color: '#4f46e5' }}>{period}</span>
-                                </p>
-                                <p style={{ margin: '4px 0 0 0', fontSize: '12px', color: '#64748b' }}>
-                                  Année Scolaire : {year}
-                                </p>
-                              </div>
-                            </div>
-
-                            <div style={{ background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '12px', padding: '20px', marginBottom: '35px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                              <div>
-                                <p style={{ margin: '0 0 4px 0', fontSize: '11px', textTransform: 'uppercase', color: '#64748b', fontWeight: '700', letterSpacing: '1px' }}>
-                                  Identité de l'élève
-                                </p>
-                                <h2 style={{ margin: 0, fontSize: '22px', fontWeight: '800', color: '#0f172a', textTransform: 'uppercase' }}>
-                                  {s.first_name} {s.last_name}
-                                </h2>
-                                <div style={{ display: 'flex', gap: '20px', marginTop: '10px' }}>
-                                  <p style={{ margin: 0, fontSize: '13px', color: '#475569' }}>
-                                    <strong style={{ color: '#0f172a' }}>Classe :</strong> {classes.find(c => c.id === selectedClassId)?.name}
-                                  </p>
-                                  <p style={{ margin: 0, fontSize: '13px', color: '#475569' }}>
-                                    <strong style={{ color: '#0f172a' }}>Régime :</strong> {isSecondCycle ? "Second Cycle" : "Premier Cycle"}
-                                  </p>
-                                </div>
-                              </div>
-                              <div style={{ textAlign: 'right', background: 'white', padding: '12px 20px', borderRadius: '8px', border: '1px solid #e2e8f0', boxShadow: '0 1px 3px rgba(0,0,0,0.05)' }}>
-                                <p style={{ margin: '0 0 4px 0', fontSize: '11px', textTransform: 'uppercase', color: '#64748b', fontWeight: '700' }}>
-                                  Rang de l'élève
-                                </p>
-                                <p style={{ margin: 0, fontSize: '24px', fontWeight: '900', color: '#4f46e5' }}>
-                                  {s.rang} <span style={{ fontSize: '14px', color: '#94a3b8', fontWeight: '600' }}>/ {students.length}</span>
-                                </p>
-                              </div>
-                            </div>
-
-                            <table style={{ width: '100%', borderCollapse: 'collapse', marginBottom: '30px' }}>
-                              <thead>
-                                <tr>
-                                  <th style={{ background: '#f1f5f9', color: '#334155', padding: '12px 15px', textAlign: 'left', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '1px', borderBottom: '2px solid #e2e8f0', borderTopLeftRadius: '8px' }}>
-                                    Matière
-                                  </th>
-                                  <th style={{ background: '#f1f5f9', color: '#334155', padding: '12px 15px', textAlign: 'center', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '1px', borderBottom: '2px solid #e2e8f0' }}>
-                                    Coeff
-                                  </th>
-                                  {isSecondCycle && (
-                                    <th style={{ background: '#f1f5f9', color: '#334155', padding: '12px 15px', textAlign: 'center', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '1px', borderBottom: '2px solid #e2e8f0' }}>
-                                      Classe
-                                    </th>
-                                  )}
-                                  {isSecondCycle && (
-                                    <th style={{ background: '#f1f5f9', color: '#334155', padding: '12px 15px', textAlign: 'center', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '1px', borderBottom: '2px solid #e2e8f0' }}>
-                                      Compo
-                                    </th>
-                                  )}
-                                  <th style={{ background: '#f1f5f9', color: '#334155', padding: '12px 15px', textAlign: 'center', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '1px', borderBottom: '2px solid #e2e8f0' }}>
-                                    Moy/{baseScale}
-                                  </th>
-                                  <th style={{ background: '#f1f5f9', color: '#334155', padding: '12px 15px', textAlign: 'center', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '1px', borderBottom: '2px solid #e2e8f0' }}>
-                                    Pondéré
-                                  </th>
-                                  <th style={{ background: '#f1f5f9', color: '#334155', padding: '12px 15px', textAlign: 'left', fontSize: '11px', textTransform: 'uppercase', letterSpacing: '1px', borderBottom: '2px solid #e2e8f0', borderTopRightRadius: '8px' }}>
-                                    Appréciation
-                                  </th>
-                                </tr>
-                              </thead>
-                              <tbody>
-                                {s.notes.map((n: any, idx: number) => (
-                                  <tr key={n.name} style={{ background: idx % 2 === 0 ? 'white' : '#fafafa' }}>
-                                    <td style={{ padding: '12px 15px', borderBottom: '1px solid #f1f5f9', fontSize: '13px', fontWeight: '600', color: '#1e293b' }}>
-                                      {n.name}
-                                    </td>
-                                    <td style={{ padding: '12px 15px', borderBottom: '1px solid #f1f5f9', textAlign: 'center', fontSize: '13px', color: '#64748b' }}>
-                                      {n.isExempt ? '—' : n.coeff}
-                                    </td>
-                                    {isSecondCycle && (
-                                      <td style={{ padding: '12px 15px', borderBottom: '1px solid #f1f5f9', textAlign: 'center', fontSize: '13px', color: '#64748b' }}>
-                                        {n.isExempt ? '—' : n.noteClasse}
-                                      </td>
-                                    )}
-                                    {isSecondCycle && (
-                                      <td style={{ padding: '12px 15px', borderBottom: '1px solid #f1f5f9', textAlign: 'center', fontSize: '13px', color: '#64748b' }}>
-                                        {n.isExempt ? '—' : n.noteCompo}
-                                      </td>
-                                    )}
-                                    <td style={{ padding: '12px 15px', borderBottom: '1px solid #f1f5f9', textAlign: 'center', fontSize: '13px', fontWeight: '700', color: n.isExempt ? '#94a3b8' : '#0f172a' }}>
-                                      {n.isExempt ? '—' : n.moyenneMatiere}
-                                    </td>
-                                    <td style={{ padding: '12px 15px', borderBottom: '1px solid #f1f5f9', textAlign: 'center', fontSize: '13px', color: '#64748b' }}>
-                                      {n.isExempt ? '—' : n.points.toFixed(2)}
-                                    </td>
-                                    <td style={{ padding: '12px 15px', borderBottom: '1px solid #f1f5f9', fontSize: '12px', fontStyle: 'italic', color: '#475569' }}>
-                                      {getAppreciation(n.moyenneMatiere, n.isExempt)}
-                                    </td>
-                                  </tr>
-                                ))}
-                              </tbody>
-                            </table>
-
-                            <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: '50px' }}>
-                              <div style={{ width: '380px', background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '12px', padding: '20px' }}>
-                                <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '12px', borderBottom: '1px solid #e2e8f0', paddingBottom: '12px' }}>
-                                  <span style={{ fontSize: '13px', color: '#64748b', fontWeight: '600', textTransform: 'uppercase' }}>
-                                    Total Pondéré
-                                  </span>
-                                  <span style={{ fontSize: '14px', fontWeight: '700', color: '#0f172a' }}>
-                                    {s.totalPoints.toFixed(2)}
-                                  </span>
-                                </div>
-                                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '15px' }}>
-                                  <span style={{ fontSize: '15px', color: '#0f172a', fontWeight: '800', textTransform: 'uppercase' }}>
-                                    Moyenne Générale
-                                  </span>
-                                  <span style={{ fontSize: '26px', fontWeight: '900', color: '#4f46e5' }}>
-                                    {s.moyenne}
-                                    <span style={{ fontSize: '14px', color: '#94a3b8' }}>/{baseScale}</span>
-                                  </span>
-                                </div>
-                                <div style={{ textAlign: 'right' }}>
-                                  <span
-                                    style={{
-                                      display: 'inline-block',
-                                      background: s.moyenne >= (isSecondCycle ? 10 : 5) ? '#dcfce7' : '#fee2e2',
-                                      color: s.moyenne >= (isSecondCycle ? 10 : 5) ? '#166534' : '#991b1b',
-                                      padding: '8px 16px',
-                                      borderRadius: '8px',
-                                      fontSize: '12px',
-                                      fontWeight: '800',
-                                      textTransform: 'uppercase',
-                                      letterSpacing: '1px'
-                                    }}
-                                  >
-                                    Mention : {getMention(s.moyenne)}
-                                  </span>
-                                </div>
-                              </div>
-                            </div>
-
-                            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                              <div style={{ width: '35%' }}>
-                                <p style={{ fontSize: '11px', fontWeight: '700', color: '#64748b', textTransform: 'uppercase', letterSpacing: '1px' }}>
-                                  Signature des parents
-                                </p>
-                              </div>
-                              <div style={{ width: '35%', textAlign: 'right' }}>
-                                <p style={{ fontSize: '11px', fontWeight: '700', color: '#64748b', textTransform: 'uppercase', letterSpacing: '1px' }}>
-                                  Le Directeur des Études
-                                </p>
-                              </div>
-                            </div>
-                          </div>
+                          <ClassicBulletinPdf
+                            student={s}
+                            school={school}
+                            logoSrc={effectiveLogoSrc}
+                            classNameLabel={classes.find(c => c.id === selectedClassId)?.name || ''}
+                            period={period}
+                            year={year}
+                            isSecondCycle={isSecondCycle}
+                            baseScale={baseScale}
+                            totalStudents={students.length}
+                            classStats={classStats}
+                            getMention={getMention}
+                            getAppreciation={getAppreciation}
+                          />
                         )}
                       </div>
                     </div>
@@ -2728,6 +3164,200 @@ export default function EngineScolaire() {
         )}
 
       </main>
+
+      {/* MODALE DISCRÈTE : MODIFIER LES INFOS DE L'ÉCOLE SUR LES BULLETINS */}
+      {showSchoolModal && (
+        <div
+          className="fixed inset-0 z-[120] bg-slate-900/45 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => !savingSchoolInfo && setShowSchoolModal(false)}
+        >
+          <div
+            className="w-full max-w-lg bg-white rounded-2xl border border-slate-200 shadow-xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center shrink-0">
+                  <Building2 size={18} />
+                </div>
+                <div>
+                  <h2 className="text-sm font-black text-slate-900 uppercase tracking-tight">
+                    En-tête École sur les Bulletins
+                  </h2>
+                  <p className="text-[11px] font-medium text-slate-500">
+                    Modifiez le nom, l&apos;académie, le CAP, l&apos;adresse et le téléphone affichés
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => !savingSchoolInfo && setShowSchoolModal(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition cursor-pointer"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveSchoolInfo} className="p-5 space-y-4 max-h-[80vh] overflow-y-auto">
+              {/* Aperçu rapide en direct de l'en-tête */}
+              <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/80 text-center space-y-1">
+                {[schoolForm.academie, schoolForm.rive, schoolForm.cap]
+                  .map((v) => v.trim())
+                  .filter(Boolean)
+                  .filter((v, idx, arr) => arr.findIndex((i) => i.toLowerCase() === v.toLowerCase()) === idx)
+                  .length > 0 && (
+                  <p className="text-[9px] font-bold uppercase tracking-widest text-slate-500">
+                    {[schoolForm.academie, schoolForm.rive, schoolForm.cap]
+                      .map((v) => v.trim())
+                      .filter(Boolean)
+                      .filter((v, idx, arr) => arr.findIndex((i) => i.toLowerCase() === v.toLowerCase()) === idx)
+                      .join(' • ')}
+                  </p>
+                )}
+                <p className="text-sm font-black text-slate-900 uppercase tracking-wide">
+                  {schoolForm.name.trim() || 'Nom de votre établissement'}
+                </p>
+                <p className="text-[10px] font-semibold text-slate-600">
+                  {[
+                    schoolForm.address.trim(),
+                    schoolForm.city.trim() ? `(${schoolForm.city.trim()})` : '',
+                    schoolForm.phone.trim() ? `Tél. : ${schoolForm.phone.trim()}` : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' — ') || 'Adresse (Ville) — Tél. : ...'}
+                </p>
+              </div>
+
+              <div className="space-y-3">
+                <div className="space-y-1">
+                  <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500 block">
+                    Nom de l&apos;école sur le bulletin
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={schoolForm.name}
+                    onChange={(e) => setSchoolForm((prev) => ({ ...prev, name: e.target.value }))}
+                    placeholder="Ex: ÉCOLE PRIVÉE BILINGUE AL AMIN"
+                    className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-900 outline-none focus:bg-white focus:border-blue-600 transition"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500 block">
+                      Académie
+                    </label>
+                    <input
+                      type="text"
+                      value={schoolForm.academie}
+                      onChange={(e) => setSchoolForm((prev) => ({ ...prev, academie: e.target.value }))}
+                      placeholder="Ex: Académie Rive Droite"
+                      className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-900 outline-none focus:bg-white focus:border-blue-600 transition"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500 block">
+                      CAP
+                    </label>
+                    <input
+                      type="text"
+                      value={schoolForm.cap}
+                      onChange={(e) => setSchoolForm((prev) => ({ ...prev, cap: e.target.value }))}
+                      placeholder="Ex: CAP de Banankabougou"
+                      className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-900 outline-none focus:bg-white focus:border-blue-600 transition"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500 block">
+                      Rive / Zone (optionnel)
+                    </label>
+                    <input
+                      type="text"
+                      value={schoolForm.rive}
+                      onChange={(e) => setSchoolForm((prev) => ({ ...prev, rive: e.target.value }))}
+                      placeholder="Ex: Rive Droite"
+                      className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-900 outline-none focus:bg-white focus:border-blue-600 transition"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500 block">
+                      Téléphone(s)
+                    </label>
+                    <input
+                      type="text"
+                      value={schoolForm.phone}
+                      onChange={(e) => setSchoolForm((prev) => ({ ...prev, phone: e.target.value }))}
+                      placeholder="Ex: +223 78 78 45 27 / 98 43 30 26"
+                      className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-900 outline-none focus:bg-white focus:border-blue-600 transition"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500 block">
+                      Adresse / Quartier
+                    </label>
+                    <input
+                      type="text"
+                      value={schoolForm.address}
+                      onChange={(e) => setSchoolForm((prev) => ({ ...prev, address: e.target.value }))}
+                      placeholder="Ex: Banankabougou"
+                      className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-900 outline-none focus:bg-white focus:border-blue-600 transition"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500 block">
+                      Ville
+                    </label>
+                    <input
+                      type="text"
+                      value={schoolForm.city}
+                      onChange={(e) => setSchoolForm((prev) => ({ ...prev, city: e.target.value }))}
+                      placeholder="Ex: Bamako"
+                      className="w-full px-3.5 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-900 outline-none focus:bg-white focus:border-blue-600 transition"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              <div className="pt-3 border-t border-slate-100 flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => logoFileInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold transition cursor-pointer"
+                >
+                  <Upload size={13} />
+                  <span>{effectiveLogoSrc ? 'Changer le logo' : 'Ajouter un logo'}</span>
+                </button>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowSchoolModal(false)}
+                    disabled={savingSchoolInfo}
+                    className="px-4 py-2 rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-50 text-xs font-bold transition cursor-pointer"
+                  >
+                    Annuler
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={savingSchoolInfo}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold transition shadow-xs cursor-pointer disabled:opacity-50"
+                  >
+                    {savingSchoolInfo ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
+                    <span>Enregistrer</span>
+                  </button>
+                </div>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
