@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect } from 'react';
 import { supabase } from '@/utils/supabase';
+import { offlineFetch } from '@/utils/offlineApi';
 import NumericInput from '@/components/NumericInput';
 import { 
   Save, Calendar, ShieldCheck, Store, 
@@ -38,6 +39,7 @@ export default function GlobalSettingsPage() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [config, setConfig] = useState<SchoolConfig | null>(null);
+  const [schoolId, setSchoolId] = useState<string | number | null>(null);
   
   const [academicYears, setAcademicYears] = useState<AcademicYear[]>([]);
   const [newYear, setNewYear] = useState({ label: '', start_date: '', end_date: '' });
@@ -45,26 +47,75 @@ export default function GlobalSettingsPage() {
 
   useEffect(() => { 
     async function initPage() {
-      await Promise.all([fetchSettings(), fetchAcademicYears()]);
+      let resolvedSchoolId: string | number | null = null;
+      try {
+        const { data: { user } } = await supabase.auth.getUser();
+        if (user) {
+          const { data: profile } = await supabase
+            .from('profiles')
+            .select('school_id')
+            .eq('id', user.id)
+            .maybeSingle();
+          resolvedSchoolId = profile?.school_id ?? null;
+          setSchoolId(resolvedSchoolId);
+        }
+      } catch {}
+      await Promise.all([fetchSettings(resolvedSchoolId), fetchAcademicYears()]);
     }
     initPage();
   }, []);
 
-  async function fetchSettings() {
-    let { data, error } = await supabase.from('school_settings').select('*').eq('id', 1).maybeSingle();
-    
-    if (error || !data) {
-      const initialConfig = { id: 1, school_name: "La Source", current_month_index: 1, current_academic_year: "" };
-      const { data: newData, error: insertError } = await supabase.from('school_settings').insert(initialConfig).select().single();
-      if (!insertError && newData) setConfig(newData);
-    } else {
+  async function fetchSettings(activeSchoolId: string | number | null) {
+    const cacheKey = activeSchoolId ? `school_settings:${activeSchoolId}` : 'school_settings:default';
+    const { data } = await offlineFetch<SchoolConfig | null>(cacheKey, async () => {
+      if (activeSchoolId) {
+        const bySchool = await supabase
+          .from('school_settings')
+          .select('*')
+          .eq('school_id', activeSchoolId)
+          .maybeSingle();
+        if (!bySchool.error && bySchool.data) {
+          return { data: bySchool.data, error: null };
+        }
+        if (bySchool.error && !String(bySchool.error.message || '').toLowerCase().includes('school_id')) {
+          return { data: null, error: bySchool.error };
+        }
+      }
+      const fallback = await supabase.from('school_settings').select('*').limit(1).maybeSingle();
+      return { data: fallback.data, error: fallback.error };
+    });
+
+    if (data) {
       setConfig(data);
+    } else if (typeof navigator === 'undefined' || navigator.onLine) {
+      const initialConfig: any = {
+        school_name: 'KalanNyetaa',
+        current_month_index: 1,
+        current_academic_year: '',
+      };
+      if (activeSchoolId) {
+        initialConfig.school_id = activeSchoolId;
+      }
+      const { data: newData, error: insertError } = await supabase
+        .from('school_settings')
+        .insert(initialConfig)
+        .select()
+        .single();
+      if (!insertError && newData) {
+        setConfig(newData);
+      } else {
+        setConfig({ id: 0, ...initialConfig });
+      }
+    } else {
+      setConfig({ id: 0, school_name: 'KalanNyetaa', current_month_index: 1, current_academic_year: '' });
     }
     setLoading(false);
   }
 
   async function fetchAcademicYears() {
-    const { data, error } = await supabase.from('academic_years').select('*').order('created_at', { ascending: false });
+    const { data, error } = await offlineFetch<AcademicYear[]>('admin_academic_years', async () => {
+      return await supabase.from('academic_years').select('*').order('created_at', { ascending: false });
+    });
     if (data) {
       setAcademicYears(data as AcademicYear[]);
     }
@@ -130,14 +181,21 @@ export default function GlobalSettingsPage() {
       t3_end_month: config.t3_end_month,
     };
 
-    const { error } = await supabase
-      .from('school_settings')
-      .update(updates)
-      .eq('id', 1);
+    let query = supabase.from('school_settings').update(updates);
+    if (config.id) {
+      query = query.eq('id', config.id);
+    } else if (schoolId) {
+      query = query.eq('school_id', schoolId);
+    } else {
+      query = query.eq('id', 1);
+    }
+    const { error } = await query;
 
     if (error) {
       console.error("Erreur de sauvegarde:", error);
-      alert("Erreur lors de l'enregistrement : " + error.message);
+      if (error.code !== 'OFFLINE_WRITE_BLOCKED') {
+        alert("Erreur lors de l'enregistrement : " + error.message);
+      }
     } else {
       alert("✅ Configuration système mise à jour !");
     }

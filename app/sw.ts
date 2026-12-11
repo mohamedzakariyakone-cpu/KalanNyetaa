@@ -1,6 +1,6 @@
 import { defaultCache } from "@serwist/next/worker";
 import type { PrecacheEntry } from "serwist";
-import { Serwist, CacheFirst, NetworkFirst, NetworkOnly, StaleWhileRevalidate } from "serwist";
+import { Serwist, CacheFirst, NetworkFirst, NetworkOnly } from "serwist";
 
 // 1. Déclarations des types globaux
 declare global {
@@ -11,39 +11,48 @@ declare global {
 
 declare const self: ServiceWorkerGlobalScope;
 
-// Ligne obligatoire pour le bundler
 const manifest = self.__SW_MANIFEST;
 
-// 2. Configuration des stratégies de cache avec Serwist
+// 2. Configuration des stratégies de cache :
+//    - Consultation hors-ligne ultra fluide (pages + lectures GET Supabase 200 uniquement)
+//    - Écritures (POST/PATCH/PUT/DELETE) strictement NetworkOnly (aucune file d'attente)
 const serwist = new Serwist({
   precacheEntries: manifest,
-  skipWaiting: false, // Attend obligatoirement le clic sur "Mettre à jour maintenant"
+  skipWaiting: true,
   clientsClaim: true,
   navigationPreload: false,
 
   runtimeCaching: [
-    // API Supabase - Network-first pour les GET, avec fallback cache hors-ligne
+    // API Supabase GET - Network-first rapide (4s) avec cache strict sur HTTP 200 uniquement
     {
       matcher: ({ url, request }) => {
         return url.origin.includes(".supabase.co") && request.method === "GET";
       },
       handler: new NetworkFirst({
         cacheName: "supabase-api-cache",
-        networkTimeoutSeconds: 10,
+        networkTimeoutSeconds: 4,
         plugins: [
           {
-            cacheWillUpdate: async ({ response }) => response,
-          }
-        ]
+            cacheWillUpdate: async ({ response }) => {
+              if (response && response.status === 200) {
+                return response;
+              }
+              return null;
+            },
+          },
+        ],
       }),
     },
 
-    // API Supabase POST/PUT/DELETE - Network only (pas de cache)
+    // API Supabase Mutations (POST/PATCH/PUT/DELETE) - Strictement NetworkOnly (jamais mis en cache ni en attente)
     {
       matcher: ({ url, request }) => {
         return (
           url.origin.includes(".supabase.co") &&
-          (request.method === "POST" || request.method === "PUT" || request.method === "DELETE")
+          (request.method === "POST" ||
+            request.method === "PATCH" ||
+            request.method === "PUT" ||
+            request.method === "DELETE")
         );
       },
       handler: new NetworkOnly({
@@ -59,20 +68,33 @@ const serwist = new Serwist({
       }),
     },
 
-    // Assets statiques (JS, CSS) - Cache first
+    // Assets statiques (JS, CSS, polices) - Cache first pour rendu instantané hors-ligne
     {
       matcher: ({ request }) =>
-        request.destination === "style" || request.destination === "script" || request.destination === "font",
+        request.destination === "style" ||
+        request.destination === "script" ||
+        request.destination === "font",
       handler: new CacheFirst({
         cacheName: "static-assets-cache",
       }),
     },
 
-    // Documents HTML - Stale-While-Revalidate
+    // Pages HTML (navigation) - NetworkFirst rapide (3s) + cache des pages visitées (évite les erreurs navigateur)
     {
       matcher: ({ request }) => request.destination === "document",
-      handler: new StaleWhileRevalidate({
+      handler: new NetworkFirst({
         cacheName: "html-pages-cache",
+        networkTimeoutSeconds: 3,
+        plugins: [
+          {
+            cacheWillUpdate: async ({ response }) => {
+              if (response && response.status === 200) {
+                return response;
+              }
+              return null;
+            },
+          },
+        ],
       }),
     },
 
@@ -80,7 +102,7 @@ const serwist = new Serwist({
     ...defaultCache,
   ],
 
-  // Gestion de la page offline
+  // Fallback natif uniquement si une page n'a jamais été visitée hors-ligne
   fallbacks: {
     entries: [
       {
@@ -93,63 +115,29 @@ const serwist = new Serwist({
   },
 });
 
-// 3. Événement pour gérer les messages du client
+// 3. Messages du client
 self.addEventListener("message", (event) => {
   if (!event.data) return;
-
   if (event.data.type === "SKIP_WAITING") {
     self.skipWaiting();
   }
-
-  if (event.data.type === "SYNC_OFFLINE_DATA") {
-    event.waitUntil(
-      (async () => {
-        try {
-          const clients = await self.clients.matchAll();
-          clients.forEach((client) => {
-            client.postMessage({
-              type: "SYNC_OFFLINE_DATA_REQUEST",
-              timestamp: Date.now(),
-            });
-          });
-        } catch (error) {
-          console.error("Erreur lors du sync en arrière-plan:", error);
-        }
-      })()
-    );
-  }
-
-  if (event.data.type === "BACKGROUND_PRELOAD") {
-    event.waitUntil(
-      (async () => {
-        try {
-          const clients = await self.clients.matchAll();
-          clients.forEach((client) => {
-            client.postMessage({
-              type: "BACKGROUND_PRELOAD_REQUEST",
-              timestamp: Date.now(),
-            });
-          });
-        } catch (error) {
-          console.error("Erreur lors du préchargement en arrière-plan:", error);
-        }
-      })()
-    );
-  }
 });
 
-// 4. Nettoyage des anciens caches lors de l'activation de la nouvelle version
+// 4. Nettoyage propre des anciens caches lors d'une mise à jour (en préservant les caches actifs)
 self.addEventListener("activate", (event) => {
-  console.log("Service Worker activating & cleaning outdated caches...");
   event.waitUntil(
     (async () => {
+      const keepPrefixes = [
+        "supabase-api-cache",
+        "external-images-cache",
+        "static-assets-cache",
+        "html-pages-cache",
+        "serwist",
+        "workbox",
+      ];
       const cacheNames = await caches.keys();
       const cachesToDelete = cacheNames.filter(
-        (name) =>
-          !name.includes("supabase-api-cache") &&
-          !name.includes("external-images-cache") &&
-          !name.includes("serwist") &&
-          !name.includes("workbox")
+        (name) => !keepPrefixes.some((prefix) => name.includes(prefix))
       );
 
       await Promise.all(cachesToDelete.map((name) => caches.delete(name)));
@@ -158,5 +146,5 @@ self.addEventListener("activate", (event) => {
   );
 });
 
-// 5. Initialisation des écouteurs Serwist
+// 5. Écouteurs Serwist
 serwist.addEventListeners();

@@ -29,7 +29,7 @@ export type CacheMetadata = {
   source: 'online' | 'offline'
 }
 
-const DEFAULT_CACHE_TTL_SECONDS = 120
+const DEFAULT_CACHE_TTL_SECONDS = 7 * 24 * 3600 // 7 jours pour une consultation hors-ligne fiable
 
 let dbPromise: Promise<any | null> | null = null
 
@@ -91,7 +91,10 @@ export async function setLocalCache(
   })
 }
 
-export async function getLocalCache<T = unknown>(key: string): Promise<T | undefined> {
+export async function getLocalCache<T = unknown>(
+  key: string,
+  options?: { allowStale?: boolean }
+): Promise<T | undefined> {
   const db = await getDbPromise()
   if (!db) return undefined
 
@@ -101,10 +104,15 @@ export async function getLocalCache<T = unknown>(key: string): Promise<T | undef
 
   if (!entry) return undefined
 
-  // Vérifier l'expiration
+  // Hors-ligne ou si allowStale est demandé : toujours servir le dernier cache valide sans jamais le supprimer
+  const isOffline = typeof navigator !== 'undefined' && !navigator.onLine
+  if (isOffline || options?.allowStale) {
+    return entry.value
+  }
+
+  // En ligne uniquement : vérifier l'expiration
   const metadata = (await db.get(METADATA_STORE, key as IDBValidKey)) as CacheMetadata | undefined
   if (metadata?.expiresAt && metadata.expiresAt < Date.now()) {
-    // Cache expiré, le supprimer
     await removeLocalCache(key)
     return undefined
   }

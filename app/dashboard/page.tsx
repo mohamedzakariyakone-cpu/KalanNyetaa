@@ -3,7 +3,7 @@
 import { useState, useEffect, cloneElement, useRef, useCallback } from 'react';
 import Link from 'next/link';
 import { supabase } from '@/utils/supabase';
-import { offlineFetch } from '@/utils/offlineApi';
+import { offlineFetch, fetchAllRows } from '@/utils/offlineApi';
 import { getLocalCache, setLocalCache } from '@/utils/offlineStorage';
 import { useYear } from '@/context/YearContext';
 import { 
@@ -97,10 +97,13 @@ export default function Dashboard() {
         disciplineRes
       ] = await Promise.all([
         offlineFetch<any[]>(`dashboard_students:${yearId}`, async () => {
-          return await supabase
-            .from('students')
-            .select('id, first_name, last_name, scolarite_totale, scolarite_payee, class_id')
-            .eq('academic_year_id', yearId);
+          return await fetchAllRows((from, to) =>
+            supabase
+              .from('students')
+              .select('id, first_name, last_name, scolarite_totale, scolarite_payee, class_id')
+              .eq('academic_year_id', yearId)
+              .range(from, to)
+          );
         }, { cacheDuration: 3600 }),
 
         offlineFetch<any[]>(`dashboard_classes:${yearId}`, async () => {
@@ -122,14 +125,18 @@ export default function Dashboard() {
             .from('payments')
             .select('id, amount, created_at, student_id')
             .eq('academic_year_id', yearId)
-            .order('created_at', { ascending: false });
+            .order('created_at', { ascending: false })
+            .range(0, 19);
         }, { cacheDuration: 1800 }),
 
         offlineFetch<any[]>(`dashboard_expenses:${yearId}`, async () => {
-          return await supabase
-            .from('expenses')
-            .select('amount')
-            .eq('academic_year_id', yearId);
+          return await fetchAllRows((from, to) =>
+            supabase
+              .from('expenses')
+              .select('amount')
+              .eq('academic_year_id', yearId)
+              .range(from, to)
+          );
         }, { cacheDuration: 3600 }),
 
         offlineFetch<any[]>(`dashboard_discipline:${yearId}`, async () => {
@@ -437,7 +444,7 @@ export default function Dashboard() {
           </Link>
 
           <Link
-            href="/finances"
+            href="/finance"
             className="bg-white p-4.5 rounded-2xl border border-slate-200/80 shadow-none flex flex-col justify-between active:scale-[0.97] active:bg-slate-50/70 transition-all group"
           >
             <div className="flex items-start justify-between w-full mb-3">
@@ -548,7 +555,7 @@ export default function Dashboard() {
         {/* ALERTE FONDS DEHORS PLATE */}
         {remaining > 0 && (
           <Link
-            href="/finances"
+            href="/finance"
             className="bg-rose-500 p-5 rounded-2xl text-white shadow-none flex justify-between items-center w-full active:scale-[0.98] transition-transform"
           >
             <div className="min-w-0">
@@ -668,7 +675,7 @@ export default function Dashboard() {
           <StatCard title="Élèves Inscrits" value={stats.totalStudents} icon={<Users />} color="bg-green-600" href="/students" />
           <StatCard title="Classes Actives" value={stats.totalClasses} icon={<BookOpen />} color="bg-purple-600" href="/classes" />
           <StatCard title="Enseignants" value={stats.totalTeachers} icon={<UserCheck />} color="bg-blue-600" href="/teachers" />
-          <StatCard title="Taux Recouvrement" value={`${recoveryRate}%`} icon={<TrendingUp />} color="bg-emerald-500" href="/finances" />
+          <StatCard title="Taux Recouvrement" value={`${recoveryRate}%`} icon={<TrendingUp />} color="bg-emerald-500" href="/finance" />
           <StatCard title="Mois en cours" value={formattedMonth} icon={<Clock />} color="bg-orange-500" />
         </div>
 
@@ -764,7 +771,7 @@ export default function Dashboard() {
           </div>
 
           <Link
-            href="/finances"
+            href="/finance"
             className="bg-rose-500 hover:bg-rose-600 p-6 sm:p-7 rounded-2xl text-white shadow-none flex flex-col justify-between transition-colors"
           >
             <div>

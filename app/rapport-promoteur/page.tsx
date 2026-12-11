@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { supabase } from '@/utils/supabase';
-import { offlineFetch } from '@/utils/offlineApi';
+import { offlineFetch, fetchAllRows } from '@/utils/offlineApi';
 import { useYear } from '@/context/YearContext';
 import { 
   Loader2, Volume2, VolumeX, TrendingUp, Users, Wallet, 
@@ -44,37 +44,50 @@ export default function RapportPromoteurPage() {
         return date ? date >= start && date < end : false;
       };
 
-      // 1. Récupérer les élèves pour le total et la scolarité
-      const { data: students } = await offlineFetch<any[]>(`rapport_students:${selectedYearId}`, async () => {
-        return await supabase
-          .from('students')
-          .select('id, scolarite_totale, scolarite_payee')
-          .eq('academic_year_id', selectedYearId);
-      });
+      // Exécution en parallèle + pagination automatique (> 1000 lignes)
+      const [studentsRes, paymentsRes, expensesRes, teachersRes] = await Promise.all([
+        offlineFetch<any[]>(`rapport_students:${selectedYearId}`, async () => {
+          return await fetchAllRows((from, to) =>
+            supabase
+              .from('students')
+              .select('id, scolarite_totale, scolarite_payee')
+              .eq('academic_year_id', selectedYearId)
+              .range(from, to)
+          );
+        }),
+        offlineFetch<any[]>(`rapport_payments:${selectedYearId}`, async () => {
+          return await fetchAllRows((from, to) =>
+            supabase
+              .from('payments')
+              .select('amount, created_at')
+              .eq('academic_year_id', selectedYearId)
+              .range(from, to)
+          );
+        }),
+        offlineFetch<any[]>(`rapport_expenses:${selectedYearId}`, async () => {
+          return await fetchAllRows((from, to) =>
+            supabase
+              .from('expenses')
+              .select('amount, created_at')
+              .eq('academic_year_id', selectedYearId)
+              .range(from, to)
+          );
+        }),
+        offlineFetch<any[]>(`rapport_teachers:${selectedYearId}`, async () => {
+          return await fetchAllRows((from, to) =>
+            supabase
+              .from('teachers')
+              .select('salary')
+              .eq('academic_year_id', selectedYearId)
+              .range(from, to)
+          );
+        }),
+      ]);
 
-      // 2. Récupérer les paiements du jour et du mois
-      const { data: payments } = await offlineFetch<any[]>(`rapport_payments:${selectedYearId}`, async () => {
-        return await supabase
-          .from('payments')
-          .select('amount, created_at')
-          .eq('academic_year_id', selectedYearId);
-      });
-
-      // 3. Récupérer les dépenses du jour et du mois
-      const { data: expenses } = await offlineFetch<any[]>(`rapport_expenses:${selectedYearId}`, async () => {
-        return await supabase
-          .from('expenses')
-          .select('amount, created_at')
-          .eq('academic_year_id', selectedYearId);
-      });
-
-      // 4. Récupérer les enseignants pour les salaires
-      const { data: teachers } = await offlineFetch<any[]>(`rapport_teachers:${selectedYearId}`, async () => {
-        return await supabase
-          .from('teachers')
-          .select('salary')
-          .eq('academic_year_id', selectedYearId);
-      });
+      const students = studentsRes.data;
+      const payments = paymentsRes.data;
+      const expenses = expensesRes.data;
+      const teachers = teachersRes.data;
 
       const totalStudents = students?.length || 0;
       const totalExpected = students?.reduce((acc: number, s: any) => acc + Number(s.scolarite_totale || 0), 0) || 0;

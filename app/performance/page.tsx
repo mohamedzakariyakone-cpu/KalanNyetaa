@@ -2,10 +2,18 @@
 
 import { Suspense, useState, useEffect, useCallback } from 'react';
 import { supabase } from '@/utils/supabase';
+import { offlineFetch, fetchAllRows } from '@/utils/offlineApi';
 import { useYear } from '@/context/YearContext';
-import { 
-  Trophy, AlertTriangle, TrendingUp, Users, 
-  Target, Loader2, Award, Star, Search, ChevronDown
+import {
+  EVALUATION_PERIODS,
+  isSecondCycleClass,
+  getBaseScaleForClass,
+  getPassingThresholdForClass,
+  computeSubjectGrade,
+} from '@/utils/gradesEngine';
+import {
+  Trophy, AlertTriangle, TrendingUp,
+  Target, Loader2, Star, Search, ChevronDown
 } from 'lucide-react';
 
 export default function PerformancePage() {
@@ -24,82 +32,147 @@ export default function PerformancePage() {
 function PerformanceContent() {
   const [loading, setLoading] = useState(true);
   const [stats, setStats] = useState<any>(null);
-  const [period, setPeriod] = useState('1er Trimestre');
+  const [period, setPeriod] = useState<string>(EVALUATION_PERIODS[0]);
 
   const { selectedYearId, isLoading: yearLoading } = useYear();
-
-  const allPeriods = [
-    "1er Trimestre", "2e Trimestre", "3e Trimestre", "Examen Final",
-    "composition du mois de janvier", "composition du mois de fevrier",
-    "composition du mois de mars", "composition du mois d'avril",
-    "composition du mois mai", "composition du mois de juin",
-    "composition du mois de juillet", "compositin du mois d'aout",
-    "composition du mois de septembre", "composition du mois d'octobre"
-  ];
 
   const fetchPerformanceData = useCallback(async () => {
     if (!selectedYearId) return;
     setLoading(true);
     try {
-      const { data: grades, error } = await supabase
-        .from('student_grades')
-        .select(`
-          grade_value,
-          subject_name,
-          period,
-          students (
-            id, 
-            first_name, 
-            last_name, 
-            classes (name)
-          )
-        `)
-        .eq('period', period)
-        .eq('academic_year_id', selectedYearId);
+      const [gradesRes, subjectsRes] = await Promise.all([
+        offlineFetch<any[]>(`performance_grades:${selectedYearId}:${period}`, async () => {
+          return await fetchAllRows((from, to) =>
+            supabase
+              .from('student_grades')
+              .select(`
+                student_id,
+                class_id,
+                grade_value,
+                compo_value,
+                subject_name,
+                period,
+                students (
+                  id,
+                  first_name,
+                  last_name,
+                  classes (name)
+                )
+              `)
+              .eq('period', period)
+              .eq('academic_year_id', selectedYearId)
+              .range(from, to)
+          );
+        }, { cacheDuration: 3600 }),
 
-      if (error) throw error;
-      if (!grades || grades.length === 0) {
+        offlineFetch<any[]>(`performance_subjects:${selectedYearId}`, async () => {
+          return await fetchAllRows((from, to) =>
+            supabase
+              .from('class_subjects')
+              .select('class_id, subject_name, coefficient')
+              .eq('academic_year_id', selectedYearId)
+              .range(from, to)
+          );
+        }, { cacheDuration: 3600 }),
+      ]);
+
+      const grades = gradesRes.data || [];
+      const subjects = subjectsRes.data || [];
+
+      if (grades.length === 0) {
         setStats(null);
         return;
       }
 
-      const studentMetrics: any = {};
-      const subjectMajors: any = {};
+      // Carte des coefficients par (class_id, subject_name)
+      const coeffMap = new Map<string, number>();
+      subjects.forEach((sub: any) => {
+        coeffMap.set(`${sub.class_id}::${sub.subject_name}`, Number(sub.coefficient) || 1);
+      });
+
+      const studentMetrics: Record<string, {
+        name: string;
+        className: string;
+        baseScale: 10 | 20;
+        passThreshold: 5 | 10;
+        totalPoints: number;
+        totalCoeffs: number;
+      }> = {};
+
+      const subjectMajors: Record<string, {
+        score: number;
+        baseScale: 10 | 20;
+        ratio: number;
+        studentName: string;
+      }> = {};
 
       grades.forEach((g: any) => {
         if (!g.students) return;
-        const sId = g.students.id;
-        const studentName = `${g.students.first_name} ${g.students.last_name}`;
-        const className = g.students.classes?.name || "N/A";
+        const sId = String(g.students.id);
+        const studentName = `${g.students.first_name || ''} ${g.students.last_name || ''}`.trim();
+        const className = g.students.classes?.name || 'N/A';
+        const isSecond = isSecondCycleClass(className);
+        const baseScale = getBaseScaleForClass(className);
+        const passThreshold = getPassingThresholdForClass(className);
+        const coeff = coeffMap.get(`${g.class_id}::${g.subject_name}`) ?? 1;
+
+        const computed = computeSubjectGrade(g, coeff, isSecond);
+        if (computed.isExempt || computed.moyenneMatiere === null) return;
 
         if (!studentMetrics[sId]) {
-          studentMetrics[sId] = { name: studentName, className, total: 0, count: 0 };
+          studentMetrics[sId] = {
+            name: studentName,
+            className,
+            baseScale,
+            passThreshold,
+            totalPoints: 0,
+            totalCoeffs: 0,
+          };
         }
-        studentMetrics[sId].total += g.grade_value;
-        studentMetrics[sId].count += 1;
 
-        if (!subjectMajors[g.subject_name] || g.grade_value > subjectMajors[g.subject_name].score) {
+        studentMetrics[sId].totalPoints += computed.points;
+        studentMetrics[sId].totalCoeffs += computed.coeff;
+
+        const subjectRatio = computed.moyenneMatiere / baseScale;
+        const currentMajor = subjectMajors[g.subject_name];
+        if (!currentMajor || subjectRatio > currentMajor.ratio) {
           subjectMajors[g.subject_name] = {
-            score: g.grade_value,
-            studentName: studentName
+            score: computed.moyenneMatiere,
+            baseScale,
+            ratio: subjectRatio,
+            studentName,
           };
         }
       });
 
-      const processedStudents = Object.values(studentMetrics).map((s: any) => ({
-        ...s,
-        average: s.total / s.count
-      }));
+      const processedStudents = Object.values(studentMetrics)
+        .filter((s) => s.totalCoeffs > 0)
+        .map((s) => {
+          const average = parseFloat((s.totalPoints / s.totalCoeffs).toFixed(2));
+          return {
+            ...s,
+            average,
+            ratio: average / s.baseScale,
+            isAdmitted: average >= s.passThreshold,
+          };
+        });
 
-      const haveAvg = processedStudents.filter((s: any) => s.average >= 10);
-      const noAvg = processedStudents.filter((s: any) => s.average < 10);
-      const top10 = [...processedStudents].sort((a, b) => b.average - a.average).slice(0, 10);
-      const flop10 = [...processedStudents].sort((a, b) => a.average - b.average).slice(0, 10);
+      if (processedStudents.length === 0) {
+        setStats(null);
+        return;
+      }
 
-      const classStats: any = {};
-      processedStudents.forEach((s: any) => {
-        if (!classStats[s.className]) classStats[s.className] = { admit: 0, fail: 0 };
-        if (s.average >= 10) classStats[s.className].admit++;
+      const haveAvg = processedStudents.filter((s) => s.isAdmitted);
+      const noAvg = processedStudents.filter((s) => !s.isAdmitted);
+      const top10 = [...processedStudents].sort((a, b) => b.ratio - a.ratio).slice(0, 10);
+      const flop10 = [...processedStudents].sort((a, b) => a.ratio - b.ratio).slice(0, 10);
+
+      const classStats: Record<string, { admit: number; fail: number; baseScale: 10 | 20 }> = {};
+      processedStudents.forEach((s) => {
+        if (!classStats[s.className]) {
+          classStats[s.className] = { admit: 0, fail: 0, baseScale: s.baseScale };
+        }
+        if (s.isAdmitted) classStats[s.className].admit++;
         else classStats[s.className].fail++;
       });
 
@@ -108,25 +181,24 @@ function PerformanceContent() {
         top10,
         flop10,
         classStats,
-        subjectMajors
+        subjectMajors,
       });
-
     } catch (err) {
-      console.error("Erreur:", err);
+      console.error("Erreur analyse performances:", err);
     } finally {
       setLoading(false);
     }
   }, [period, selectedYearId]);
 
-  useEffect(() => { 
+  useEffect(() => {
     if (!yearLoading && selectedYearId) {
-      fetchPerformanceData(); 
+      fetchPerformanceData();
     }
   }, [fetchPerformanceData, yearLoading, selectedYearId]);
 
   return (
     <div className="max-w-6xl mx-auto px-4 sm:px-6 py-6 space-y-6 antialiased text-slate-900 font-sans pb-24">
-      
+
       {/* 1. EN-TÊTE ÉPURÉ & FILTRE DE PÉRIODE */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-200/80 pb-5">
         <div>
@@ -138,14 +210,14 @@ function PerformanceContent() {
             Performance Globale
           </h1>
         </div>
-        
+
         <div className="relative w-full sm:w-72">
-          <select 
+          <select
             value={period}
             onChange={(e) => setPeriod(e.target.value)}
             className="w-full pl-9 pr-8 py-2.5 bg-white border border-slate-200 rounded-xl font-bold text-xs text-slate-800 outline-none focus:border-blue-600 transition cursor-pointer appearance-none shadow-xs"
           >
-            {allPeriods.map(p => <option key={p} value={p}>{p}</option>)}
+            {EVALUATION_PERIODS.map(p => <option key={p} value={p}>{p}</option>)}
           </select>
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" size={15} />
           <ChevronDown className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" size={15} />
@@ -174,7 +246,7 @@ function PerformanceContent() {
             </div>
 
             <div className="border border-slate-200/80 rounded-2xl p-4 sm:p-5 bg-white space-y-1 shadow-xs">
-              <span className="text-xs font-bold text-slate-500 uppercase tracking-wider block">Moyenne ≥ 10 (Admis)</span>
+              <span className="text-xs font-bold text-slate-500 uppercase tracking-wider block">Ont la moyenne (Admis)</span>
               <div className="flex items-baseline gap-2">
                 <p className="text-2xl sm:text-3xl font-black text-emerald-600 leading-tight">
                   {stats.global.admit}
@@ -186,7 +258,7 @@ function PerformanceContent() {
             </div>
 
             <div className="border border-slate-200/80 rounded-2xl p-4 sm:p-5 bg-white space-y-1 shadow-xs">
-              <span className="text-xs font-bold text-slate-500 uppercase tracking-wider block">Moyenne &lt; 10 (En difficulté)</span>
+              <span className="text-xs font-bold text-slate-500 uppercase tracking-wider block">Sous la moyenne (À soutenir)</span>
               <div className="flex items-baseline gap-2">
                 <p className="text-2xl sm:text-3xl font-black text-rose-600 leading-tight">
                   {stats.global.fail}
@@ -224,7 +296,7 @@ function PerformanceContent() {
                     <p className="font-bold text-slate-900 text-xs truncate mt-0.5 capitalize">{data.studentName}</p>
                   </div>
                   <span className="bg-amber-50 text-amber-800 border border-amber-200 px-2.5 py-1 rounded-lg font-black text-xs shrink-0">
-                    {data.score}/20
+                    {data.score}/{data.baseScale}
                   </span>
                 </div>
               ))}
@@ -236,9 +308,11 @@ function PerformanceContent() {
             <div className="border-b border-slate-100 pb-3">
               <h2 className="text-sm font-bold text-slate-900 uppercase tracking-tight flex items-center gap-2">
                 <TrendingUp size={16} className="text-blue-600" />
-                <span>Taux d'admission par classe</span>
+                <span>Taux d&apos;admission par classe</span>
               </h2>
-              <p className="text-xs text-slate-500 font-medium">Pourcentage d'élèves ayant obtenu une moyenne supérieure ou égale à 10</p>
+              <p className="text-xs text-slate-500 font-medium">
+                Pourcentage d&apos;élèves ayant obtenu la moyenne (≥ 5/10 en 1er cycle, ≥ 10/20 en 2nd cycle)
+              </p>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
@@ -253,9 +327,9 @@ function PerformanceContent() {
                     </div>
 
                     <div className="w-full bg-slate-200/70 h-2 rounded-full overflow-hidden">
-                      <div 
-                        className={`h-full transition-all duration-500 ${percent >= 50 ? 'bg-emerald-500' : 'bg-rose-500'}`} 
-                        style={{ width: `${percent}%` }} 
+                      <div
+                        className={`h-full transition-all duration-500 ${percent >= 50 ? 'bg-emerald-500' : 'bg-rose-500'}`}
+                        style={{ width: `${percent}%` }}
                       />
                     </div>
 
@@ -304,11 +378,11 @@ function RankingCard({ title, data, isTop }: { title: string; data: any[]; isTop
               </div>
 
               <span className={`px-2.5 py-1 rounded-md font-black shrink-0 border ${
-                isTop 
-                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200' 
+                isTop
+                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
                   : 'bg-rose-50 text-rose-700 border-rose-200'
               }`}>
-                {s.average.toFixed(2)}
+                {s.average.toFixed(2)}/{s.baseScale}
               </span>
             </div>
           ))

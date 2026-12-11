@@ -4,6 +4,7 @@ import Sidebar from '@/components/Sidebar'
 import ServiceWorkerRegister from '@/components/ServiceWorkerRegister' // Enregistrement du Service Worker
 import PWAInstallPrompt from '@/components/PWAInstallPrompt' // Invite d'installation PWA
 import RealtimeSyncInit from '@/components/RealtimeSyncInit'
+import ConnectionStatus from '@/components/ConnectionStatus'
 import { Inter } from 'next/font/google'
 import { YearProvider } from '@/context/YearContext'
 import type { Metadata, Viewport } from 'next'
@@ -83,6 +84,7 @@ export default function RootLayout({
           </MobileShell>
           
           {/* 📲 Popup / Bannière de téléchargement PWA personnalisée */}
+          <ConnectionStatus />
           <PWAInstallPrompt />
           <RealtimeSyncInit />
         </YearProvider>

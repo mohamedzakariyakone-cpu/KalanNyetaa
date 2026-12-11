@@ -1,5 +1,11 @@
-import { supabase } from '@/utils/supabase'
+import {
+  supabase,
+  notifyOfflineWriteBlocked,
+  isNetworkFailureError,
+  OFFLINE_WRITE_MESSAGE,
+} from '@/utils/supabase'
 import { getCacheInvalidationManager } from '@/utils/cacheInvalidation'
+import { getLocalCache, setLocalCache } from '@/utils/offlineStorage'
 
 export type OfflineFetchResult<T = any> = {
   data: T | null
@@ -15,23 +21,120 @@ export type OfflineFetchOptions = {
 }
 
 /**
- * Récupère les données avec fallback offline automatique
- * @param cacheKey Clé unique pour le cache
- * @param fetchFn Fonction qui récupère les données
- * @param options Options de cache
+ * Récupère toutes les lignes d'une requête Supabase en paginant automatiquement
+ * par tranches de 1000 lignes (contourne la limite par défaut de PostgREST).
+ */
+export async function fetchAllRows<T = any>(
+  buildQuery: (from: number, to: number) => Promise<{ data: T[] | null; error: any }>,
+  pageSize = 1000
+): Promise<{ data: T[] | null; error: any }> {
+  const allRows: T[] = []
+  let from = 0
+
+  while (true) {
+    const to = from + pageSize - 1
+    const { data, error } = await buildQuery(from, to)
+    if (error) {
+      return { data: allRows.length > 0 ? allRows : null, error }
+    }
+    const batch = data || []
+    allRows.push(...batch)
+    if (batch.length < pageSize) {
+      break
+    }
+    from += pageSize
+  }
+
+  return { data: allRows, error: null }
+}
+
+/**
+ * Lecture résiliente Offline-First :
+ * - Hors-ligne : renvoie immédiatement le cache IndexedDB (zéro page d'erreur, expérience native)
+ * - En ligne : récupère Supabase et met à jour le cache IndexedDB ; en cas de coupure réseau, retombe sur le cache
  */
 export async function offlineFetch<T = any>(
   cacheKey: string,
   fetchFn: () => Promise<OfflineFetchResult<T>>,
   options?: OfflineFetchOptions
 ): Promise<OfflineFetchResult<T>> {
+  const cacheOnOnline = options?.cacheOnOnline !== false
+  const cacheDuration = options?.cacheDuration ?? 7 * 24 * 3600
+
+  // 1. Si le navigateur est hors-ligne, lire immédiatement depuis IndexedDB
+  if (typeof window !== 'undefined' && !navigator.onLine) {
+    try {
+      const cached = await getLocalCache<T>(cacheKey, { allowStale: true })
+      if (cached !== undefined) {
+        return {
+          data: cached,
+          error: null,
+          isFromCache: true,
+          isOffline: true,
+        }
+      }
+    } catch {
+      // Continuer vers fallback propre
+    }
+
+    return {
+      data: null,
+      error: null,
+      isFromCache: false,
+      isOffline: true,
+    }
+  }
+
+  // 2. En ligne : tenter la requête réseau et sauvegarder en cache IndexedDB
   try {
     const result = await fetchFn()
+
+    if (!result.error && result.data !== null && result.data !== undefined) {
+      if (cacheOnOnline && typeof window !== 'undefined') {
+        setLocalCache(cacheKey, result.data, { expiresIn: cacheDuration }).catch(() => {})
+      }
+      return {
+        ...result,
+        isFromCache: false,
+        isOffline: false,
+      }
+    }
+
+    // Si la requête renvoie une erreur réseau (ex: Wi-Fi connecté sans Internet), basculer sur le cache
+    if (result.error && isNetworkFailureError(result.error) && typeof window !== 'undefined') {
+      const cached = await getLocalCache<T>(cacheKey, { allowStale: true })
+      if (cached !== undefined) {
+        return {
+          data: cached,
+          error: null,
+          isFromCache: true,
+          isOffline: true,
+        }
+      }
+    }
+
     return result
   } catch (error) {
+    if (typeof window !== 'undefined') {
+      try {
+        const cached = await getLocalCache<T>(cacheKey, { allowStale: true })
+        if (cached !== undefined) {
+          return {
+            data: cached,
+            error: null,
+            isFromCache: true,
+            isOffline: true,
+          }
+        }
+      } catch {
+        // Ignorer l'erreur IndexedDB
+      }
+    }
+
     return {
       data: null,
       error,
+      isOffline: typeof navigator !== 'undefined' ? !navigator.onLine : false,
     }
   }
 }
@@ -58,14 +161,25 @@ export type OfflineWriteResult<T = any> = {
 }
 
 /**
- * Écrit les données avec queue offline automatique
- * @param params Paramètres de l'opération
+ * Écriture strictement en ligne (aucune file d'attente hors-ligne) :
+ * - Si hors-ligne ou erreur réseau : bloque immédiatement l'enregistrement,
+ *   n'applique pas de fausse mise à jour optimiste, et affiche l'alerte de connexion requise.
+ * - Si succès serveur : applique la mise à jour locale et invalide les caches.
  */
 export async function offlineWrite<T = any>(
   params: OfflineWriteParams<T>
 ): Promise<OfflineWriteResult<T>> {
-  if (params.optimisticUpdate) {
-    params.optimisticUpdate()
+  // Blocage strict hors-ligne : aucune donnée mise en attente
+  if (typeof window !== 'undefined' && !navigator.onLine) {
+    notifyOfflineWriteBlocked()
+    return {
+      data: null,
+      error: {
+        code: 'OFFLINE_WRITE_BLOCKED',
+        message: OFFLINE_WRITE_MESSAGE,
+      },
+      offline: true,
+    }
   }
 
   try {
@@ -101,7 +215,20 @@ export async function offlineWrite<T = any>(
     }
 
     if (response?.error) {
+      if (isNetworkFailureError(response.error)) {
+        notifyOfflineWriteBlocked()
+        return {
+          data: null,
+          error: response.error,
+          offline: true,
+        }
+      }
       throw response.error
+    }
+
+    // Appliquer la mise à jour UI uniquement une fois confirmée par Supabase
+    if (params.optimisticUpdate) {
+      params.optimisticUpdate()
     }
 
     const manager = getCacheInvalidationManager()
@@ -113,13 +240,23 @@ export async function offlineWrite<T = any>(
     return {
       data: response?.data ?? (params.payload as T),
       error: null,
+      offline: false,
     }
   } catch (error) {
-    console.error(`Write error for ${params.table}:`, error)
+    if (isNetworkFailureError(error)) {
+      notifyOfflineWriteBlocked()
+      return {
+        data: null,
+        error,
+        offline: true,
+      }
+    }
 
+    console.error(`Write error for ${params.table}:`, error)
     return {
       data: null,
       error,
+      offline: false,
     }
   }
 }

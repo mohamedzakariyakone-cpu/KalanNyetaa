@@ -2,7 +2,7 @@
 
 import { Fragment, useState, useEffect, useMemo, useRef } from 'react';
 import { supabase } from '@/utils/supabase';
-import { offlineFetch, offlineWrite } from '@/utils/offlineApi';
+import { offlineFetch, offlineWrite, fetchAllRows } from '@/utils/offlineApi';
 import { useCacheRefresh } from '@/hooks/useCacheRefresh';
 import { useYear } from '@/context/YearContext';
 import {
@@ -575,12 +575,15 @@ export default function EngineScolaire() {
             .eq('academic_year_id', selectedYearId);
         }),
         offlineFetch<any[]>(`bulletins_grades:${selectedClassId}:${period}:${year}`, async () => {
-          return await supabase
-            .from('student_grades')
-            .select('*')
-            .eq('class_id', selectedClassId)
-            .eq('period', period)
-            .eq('academic_year', year);
+          return await fetchAllRows((from, to) =>
+            supabase
+              .from('student_grades')
+              .select('*')
+              .eq('class_id', selectedClassId)
+              .eq('period', period)
+              .eq('academic_year', year)
+              .range(from, to)
+          );
         })
       ]);
 

@@ -2,7 +2,7 @@
 
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { supabase } from '@/utils/supabase';
-import { offlineFetch, offlineWrite } from '@/utils/offlineApi';
+import { offlineFetch, offlineWrite, fetchAllRows } from '@/utils/offlineApi';
 import { useCacheRefresh } from '@/hooks/useCacheRefresh';
 import { useYear } from '@/context/YearContext';
 import {
@@ -143,72 +143,91 @@ export default function CFODashboardImproved() {
     setLoading(true);
     setError(null);
     try {
-      const { data: { user } } = await supabase.auth.getUser();
-      if (!user) throw new Error("Non authentifié");
+      let schoolId: string | number | null =
+        typeof window !== 'undefined' ? localStorage.getItem('cached_school_id') : null;
 
-      const { data: profile, error: profileErr } = await supabase
-        .from('profiles')
-        .select('school_id')
-        .eq('id', user.id)
-        .maybeSingle();
+      if (typeof navigator === 'undefined' || navigator.onLine) {
+        try {
+          const { data: { user } } = await supabase.auth.getUser();
+          if (user) {
+            const { data: profile } = await supabase
+              .from('profiles')
+              .select('school_id')
+              .eq('id', user.id)
+              .maybeSingle();
+            if (profile?.school_id) {
+              schoolId = profile.school_id;
+              if (typeof window !== 'undefined') {
+                localStorage.setItem('cached_school_id', String(profile.school_id));
+              }
+            }
+          }
+        } catch {
+          // Si réseau instable, conserver schoolId depuis le cache local
+        }
+      }
 
-      if (profileErr) throw profileErr;
-      const schoolId = profile?.school_id;
+      const [settingsRes, studentsRes, expensesRes, deletedRes, teachersRes] = await Promise.all([
+        offlineFetch<Settings | null>(`finance_settings:${schoolId || 'default'}`, async () => {
+          let q = supabase.from('school_settings').select('*');
+          if (schoolId) q = q.eq('school_id', schoolId);
+          return await q.maybeSingle();
+        }),
 
-      const { data: sData, error: sErr } = await offlineFetch<Settings | null>(`finance_settings:${schoolId}`, async () => {
-        return await supabase
-          .from('school_settings')
-          .select('*')
-          .eq('school_id', schoolId)
-          .maybeSingle();
-      });
-      
-      if (sErr) throw sErr;
-      setSettings(sData || { current_month_index: new Date().getMonth() + 1 });
+        offlineFetch<Student[]>(`finance_students:${selectedYearId}`, async () => {
+          return await fetchAllRows((from, to) =>
+            supabase
+              .from('students')
+              .select('id, first_name, last_name, parent_phone, annual_fee, payment_plan_tranches, payments(amount, created_at), classes(name)')
+              .eq('academic_year_id', selectedYearId)
+              .range(from, to)
+          );
+        }),
 
-      const { data: studentsData, error: studentsError } = await offlineFetch<Student[]>(`finance_students:${selectedYearId}`, async () => {
-        return await supabase
-          .from('students')
-          .select('*, payments(amount, created_at), classes(name)')
-          .eq('academic_year_id', selectedYearId);
-      });
+        offlineFetch<Expense[]>(`finance_expenses:${selectedYearId}`, async () => {
+          return await fetchAllRows((from, to) => {
+            let q = supabase
+              .from('expenses')
+              .select('*')
+              .eq('academic_year_id', selectedYearId)
+              .eq('is_deleted', false)
+              .order('created_at', { ascending: false })
+              .range(from, to);
+            if (schoolId) q = q.eq('school_id', schoolId);
+            return q;
+          });
+        }),
 
-      const { data: expensesData, error: expensesError } = await offlineFetch<Expense[]>(`finance_expenses:${selectedYearId}`, async () => {
-        return await supabase
-          .from('expenses')
-          .select('*')
-          .eq('academic_year_id', selectedYearId)
-          .eq('school_id', schoolId)
-          .eq('is_deleted', false)
-          .order('created_at', { ascending: false });
-      });
+        offlineFetch<Expense[]>(`finance_deleted_expenses:${selectedYearId}`, async () => {
+          return await fetchAllRows((from, to) => {
+            let q = supabase
+              .from('expenses')
+              .select('*')
+              .eq('academic_year_id', selectedYearId)
+              .eq('is_deleted', true)
+              .order('deleted_at', { ascending: false })
+              .range(from, to);
+            if (schoolId) q = q.eq('school_id', schoolId);
+            return q;
+          });
+        }),
 
-      const { data: deletedData, error: deletedError } = await offlineFetch<Expense[]>(`finance_deleted_expenses:${selectedYearId}`, async () => {
-        return await supabase
-          .from('expenses')
-          .select('*')
-          .eq('academic_year_id', selectedYearId)
-          .eq('school_id', schoolId)
-          .eq('is_deleted', true)
-          .order('deleted_at', { ascending: false });
-      });
+        offlineFetch<Teacher[]>(`finance_teachers:${selectedYearId}`, async () => {
+          return await fetchAllRows((from, to) =>
+            supabase
+              .from('teachers')
+              .select('id, first_name, last_name, salary')
+              .eq('academic_year_id', selectedYearId)
+              .range(from, to)
+          );
+        }),
+      ]);
 
-      const { data: teachersData, error: teachersError } = await offlineFetch<Teacher[]>(`finance_teachers:${selectedYearId}`, async () => {
-        return await supabase
-          .from('teachers')
-          .select('id, first_name, last_name, salary')
-          .eq('academic_year_id', selectedYearId);
-      });
-
-      if (studentsError) throw studentsError;
-      if (expensesError) throw expensesError;
-      if (deletedError) throw deletedError;
-      if (teachersError) throw teachersError;
-
-      setStudents(studentsData || []);
-      setExpenses(expensesData || []);
-      setDeletedExpenses(deletedData || []);
-      setTeachers(teachersData || []);
+      setSettings(settingsRes.data || { current_month_index: new Date().getMonth() + 1 });
+      setStudents(studentsRes.data || []);
+      setExpenses(expensesRes.data || []);
+      setDeletedExpenses(deletedRes.data || []);
+      setTeachers(teachersRes.data || []);
     } catch (err: unknown) {
       console.error("Erreur de chargement:", err);
       setError(err instanceof Error ? err.message : String(err));
